@@ -18,10 +18,12 @@ namespace delirium::world
 	{
 		using Layer = RE::COL_LAYER;
 
-		std::mutex                                   g_lock;       // g_added
+		std::mutex                                   g_lock;       // g_added, g_tracked
 		std::vector<RE::ActorHandle>                 g_added;      // whose ragdoll we put in the world
+		std::vector<RE::ActorHandle>                 g_tracked;    // whose ragdoll PLANCK already put in the world (never removed by us)
 		std::optional<std::array<std::uint64_t, 64>> g_filterWas;  // Skyrim's layer rows, before ours (main thread)
 		std::array<std::uint64_t, 64>                g_filterOurs{};  // the bits we set that were not set before
+		std::atomic<bool>                            g_filterApplied{ false };
 		std::atomic<bool>                            g_changed{ false };
 
 		// every graph of hers with a ragdoll, under the manager's update lock; false: none
@@ -199,10 +201,54 @@ namespace delirium::world
 		return removed;
 	}
 
+	void Track(RE::Actor* a_actor)
+	{
+		if (!a_actor) {
+			return;
+		}
+		const auto       h = a_actor->CreateRefHandle();
+		std::scoped_lock l(g_lock);
+		if (std::ranges::contains(g_added, h) || std::ranges::contains(g_tracked, h)) {
+			return;
+		}
+		std::erase_if(g_tracked, [](const RE::ActorHandle& x) {
+			const auto a = x.get();
+			return !a || a->IsDisabled();
+		});
+		g_tracked.push_back(h);
+		g_changed = true;
+	}
+
+	void Untrack(RE::Actor* a_actor)
+	{
+		if (!a_actor) {
+			return;
+		}
+		const auto       h = a_actor->CreateRefHandle();
+		std::scoped_lock l(g_lock);
+		std::erase(g_tracked, h);
+	}
+
+	bool IsAdded(RE::ActorHandle a_handle)
+	{
+		std::scoped_lock l(g_lock);
+		return std::ranges::contains(g_added, a_handle);
+	}
+
 	std::vector<RE::ActorHandle> Added()
 	{
 		std::scoped_lock l(g_lock);
-		return g_added;
+		if (g_tracked.empty()) {
+			return g_added;
+		}
+		std::vector<RE::ActorHandle> out = g_added;
+		out.reserve(g_added.size() + g_tracked.size());
+		for (const auto& h : g_tracked) {
+			if (!std::ranges::contains(out, h)) {
+				out.push_back(h);
+			}
+		}
+		return out;
 	}
 
 	void Collide()
@@ -226,9 +272,17 @@ namespace delirium::world
 		for (std::size_t i = 0; i < 64; ++i) {
 			g_filterOurs[i] = f->layerBitfields[i] & ~(*g_filterWas)[i];
 		}
+		g_filterApplied.store(true, std::memory_order_release);
 		g_changed = true;
-		logger::info("world: biped bodies meet each other; Biped's row {:016X} (was {:016X})", f->layerBitfields[std::to_underlying(Layer::kBiped)],
-			(*g_filterWas)[std::to_underlying(Layer::kBiped)]);
+		logger::info("world: biped bodies meet each other; Biped's row {:016X} (was {:016X}), DeadBip's row {:016X}",
+			f->layerBitfields[std::to_underlying(Layer::kBiped)],
+			(*g_filterWas)[std::to_underlying(Layer::kBiped)],
+			f->layerBitfields[std::to_underlying(Layer::kDeadBip)]);
+	}
+
+	bool FilterApplied()
+	{
+		return g_filterApplied.load(std::memory_order_acquire);
 	}
 
 	bool Changed()
@@ -248,11 +302,13 @@ namespace delirium::world
 				logger::info("world: our collision filter bits taken out again");
 			}
 			g_filterWas.reset();
+			g_filterApplied.store(false, std::memory_order_release);
 		}
 		std::vector<RE::ActorHandle> added;
 		{
 			std::scoped_lock l(g_lock);
 			added.swap(g_added);
+			g_tracked.clear();  // passively tracked (PLANCK-owned): never call RemoveRagdollFromWorld on them
 		}
 		// Skyrim's own ragdoll (she was knocked down meanwhile) stays in: only the standing ones go back out
 		int out = 0;

@@ -28,9 +28,15 @@ namespace delirium::world
 	// animation, keyframed); false: nothing added
 	bool Add(RE::Actor* a_actor, bool a_log = false);
 	bool Remove(RE::Actor* a_actor);  // main thread: and out again
-	[[nodiscard]] std::vector<RE::ActorHandle> Added();  // whose bodies we put in (some may have left since)
+	// Passive tracking for actors whose ragdolls are already in Skyrim's Havok world (e.g. managed by PLANCK on VR):
+	// exposes them to Added() for Others()/Strikes() without ever calling AddRagdollToWorld/RemoveRagdollFromWorld.
+	void Track(RE::Actor* a_actor);
+	void Untrack(RE::Actor* a_actor);
+	[[nodiscard]] bool IsAdded(RE::ActorHandle a_handle);  // true only for ragdolls Delirium itself added
+	[[nodiscard]] std::vector<RE::ActorHandle> Added();    // ragdolls we added plus passively tracked PLANCK ragdolls
 
 	void Collide();                  // main thread: biped bodies meet each other (Skyrim's own rows are kept for Leave)
+	[[nodiscard]] bool FilterApplied();
 	[[nodiscard]] bool Changed();    // anything of ours is in place (the filter, an added ragdoll)
 	void Leave();                    // main thread: the filter as Skyrim had it, the standing ragdolls we added out again
 

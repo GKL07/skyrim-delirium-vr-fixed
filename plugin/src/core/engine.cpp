@@ -163,9 +163,9 @@ namespace delirium
 		vrMeet_ = on(L"iCoreMeet");
 		vrMeetOthers_ = on(L"iCoreMeetOthers");
 		vrMeetStrikes_ = on(L"iCoreMeetStrikes");
-		// VR: off unless asked for. It crashed Skyrim VR on load with PLANCK (which keeps nearby NPCs' ragdolls in the
-		// world anyway); cause not found yet
-		vrMeetWorld_ = on(L"iCoreMeetWorld", REL::Module::IsVR() ? 0 : 1);
+		// NPC-on-NPC collisions: on VR with PLANCK, Meet() passively tracks PLANCK's in-world ragdolls and updates
+		// the collision filter without calling AddRagdollToWorld/RemoveRagdollFromWorld (which previously crashed PLANCK).
+		vrMeetWorld_ = on(L"iCoreMeetWorld", 1);
 		vrTakeOver_ = on(L"iCoreTakeOver");
 		vrFall_ = on(L"iCoreFall");
 		if (on(L"iCoreProjectiles")) {

@@ -27,8 +27,22 @@ namespace delirium::vrmods
 
 		std::mutex                                                              g_heldLock;
 		std::unordered_map<const RE::Actor*, std::chrono::steady_clock::time_point> g_heldAt;  // last seen in a hand
+		std::atomic<const RE::TESObjectREFR*>                                       g_heldHand[2]{ nullptr, nullptr };
 		std::atomic<IHiggs001*>  g_higgs{ nullptr };
 		std::atomic<IPlanck001*> g_planck{ nullptr };
+
+		void TouchHeld(const RE::Actor* a_actor)
+		{
+			if (!a_actor) {
+				return;
+			}
+			const auto       now = std::chrono::steady_clock::now();
+			std::scoped_lock l(g_heldLock);
+			g_heldAt[a_actor] = now;
+			if (g_heldAt.size() > 64) {
+				std::erase_if(g_heldAt, [&](const auto& p) { return now - p.second > std::chrono::seconds(10); });
+			}
+		}
 	}
 
 	void Set(void* a_higgs, void* a_planck)
@@ -37,12 +51,36 @@ namespace delirium::vrmods
 		auto* p = static_cast<IPlanck001*>(a_planck);
 		g_higgs = h;
 		g_planck = p;
+		if (h) {
+			g_heldHand[0].store(h->GetGrabbedObject(true), std::memory_order_release);
+			g_heldHand[1].store(h->GetGrabbedObject(false), std::memory_order_release);
+		}
 		logger::info("VR mods: HIGGS {}, PLANCK {}", h ? std::format("build {}", h->GetBuildNumber()) : "not found",
 			p ? std::format("build {}", p->GetBuildNumber()) : "not found");
 	}
 
 	bool Higgs() { return g_higgs.load(std::memory_order_relaxed) != nullptr; }
 	bool Planck() { return g_planck.load(std::memory_order_relaxed) != nullptr; }
+
+	void OnHiggsGrab(bool a_isLeft, RE::TESObjectREFR* a_refr)
+	{
+		g_heldHand[a_isLeft ? 0 : 1].store(a_refr, std::memory_order_release);
+		if (auto* actor = a_refr ? a_refr->As<RE::Actor>() : nullptr) {
+			TouchHeld(actor);
+			logger::info("higgs: {} hand grabbed {:08X} '{}'", a_isLeft ? "left" : "right", actor->GetFormID(), actor->GetName());
+		}
+	}
+
+	void OnHiggsDrop(bool a_isLeft, RE::TESObjectREFR* a_refr)
+	{
+		const auto idx = a_isLeft ? 0 : 1;
+		const auto* prev = g_heldHand[idx].exchange(nullptr, std::memory_order_acq_rel);
+		auto*       refr = a_refr ? a_refr : const_cast<RE::TESObjectREFR*>(prev);
+		if (auto* actor = refr ? refr->As<RE::Actor>() : nullptr) {
+			TouchHeld(actor);
+			logger::info("higgs: {} hand dropped {:08X} '{}'", a_isLeft ? "left" : "right", actor->GetFormID(), actor->GetName());
+		}
+	}
 
 	void LogHiggs()
 	{
@@ -60,18 +98,21 @@ namespace delirium::vrmods
 
 	bool HiggsHolds(const RE::Actor* a_actor)
 	{
+		if (!a_actor) {
+			return false;
+		}
+		// Fast lock-free check populated instantaneously by HIGGS AddGrabbedCallback
+		if (g_heldHand[0].load(std::memory_order_acquire) == a_actor || g_heldHand[1].load(std::memory_order_acquire) == a_actor) {
+			TouchHeld(a_actor);
+			return true;
+		}
 		auto* h = g_higgs.load(std::memory_order_relaxed);
-		if (!h || !a_actor) {
+		if (!h) {
 			return false;
 		}
 		const bool held = h->GetGrabbedObject(true) == a_actor || h->GetGrabbedObject(false) == a_actor;
 		if (held) {
-			const auto       now = std::chrono::steady_clock::now();
-			std::scoped_lock l(g_heldLock);
-			g_heldAt[a_actor] = now;
-			if (g_heldAt.size() > 64) {
-				std::erase_if(g_heldAt, [&](const auto& p) { return now - p.second > std::chrono::seconds(10); });
-			}
+			TouchHeld(a_actor);
 		}
 		return held;
 	}

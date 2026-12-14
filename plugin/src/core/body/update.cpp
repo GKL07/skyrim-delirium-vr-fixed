@@ -67,15 +67,28 @@ namespace delirium
 
 	void Engine::AfterRootMove(RE::Actor* a_actor)
 	{
+		if (vrmods::HiggsHolds(a_actor)) {
+			return;
+		}
 		std::scoped_lock l(lock_);
 		for (auto& p : active_) {
 			auto& a = *p;
-			if (!a.knockQueued || a.actor.get().get() != a_actor) {
+			if (a.actor.get().get() != a_actor) {
 				continue;
 			}
 			auto* top = a_actor->Get3D(false);
 			if (!top || !Same3D(a, a_actor)) {
 				return;  // a new 3D: our bones are the old one's (AfterAnimation lets her go)
+			}
+			if (!a.knockQueued) {
+				// Upright: when PLANCK drives the active ragdoll, ShownPose is off and Skyrim owns the root cleanly.
+				// Otherwise, shift ShownPose rigidly with the new root so skinned meshes stay locked to live bones,
+				// rigid weapons, hair, and FSMP robes.
+				if (!a.vrPlanckDriven) {
+					const RE::NiTransform newTop = top->parent ? (top->parent->world * top->local) : top->local;
+					ShiftShown(a, newTop, false);
+				}
+				return;
 			}
 			struct TraceAfter
 			{
@@ -84,7 +97,6 @@ namespace delirium
 				RE::Actor* act;
 				~TraceAfter() { e->Trace(a, act, "root move"); }
 			} traceAfter{ this, a, a_actor };
-			RE::NiUpdateData ud{};
 			ClearJointFixOffset(a.ref[0], a.com);  // again: it can run between the pose copy and here
 			if (!TorqueMode(a) && a.ragdolled && a.haveCom) {
 				// lead-in: ours moved toward Skyrim's COM, straight from its body (bone = body * (mapR, mapT)^-1)
@@ -104,23 +116,24 @@ namespace delirium
 					if (a.haveSkyCom) {
 						// Skyrim's own pose copy draws COM a steady ~4 cm up from its body (seen in game, cause unknown), and
 						// draws it so after the lead-in: the lead-in ends on its position, not the body's
-						top->UpdateWorldData(&ud);
+						const RE::NiTransform skyTop = top->parent ? (top->parent->world * top->local) : top->local;
+						RE::NiTransform       skyParent = skyTop;
 						std::vector<RE::NiAVObject*> up;
 						for (auto* n = a.com->parent; n && n != top; n = n->parent) {
 							up.push_back(n);
 						}
 						for (auto it = up.rbegin(); it != up.rend(); ++it) {
-							(*it)->UpdateWorldData(&ud);
+							skyParent = skyParent * (*it)->local;
 						}
-						const RE::NiTransform sky = a.com->parent->world * a.skyComLocal;
+						const RE::NiTransform sky = skyParent * a.skyComLocal;
 						const RE::NiPoint3    d = (sky.translate - RE::NiPoint3(np.x, np.y, np.z)) * kUnit;
-						const RE::NiPoint3    dl = top->world.rotate.Transpose() * d;
+						const RE::NiPoint3    dl = skyTop.rotate.Transpose() * d;
 						logger::info("    lag {:.3f} lead: Skyrim's COM vs body t1 {:.3f} m (top frame {:.3f} {:.3f} {:.3f}), top scale {:.3f}", a.age, d.Length(), dl.x, dl.y, dl.z,
-							top->world.scale);
+							skyTop.scale);
 						np = { sky.translate.x, sky.translate.y, sky.translate.z };
 						logger::info("    blend {:.3f} s {:.2f}: ours {:.1f} {:.1f} {:.1f} sky {:.1f} {:.1f} {:.1f} top {:.1f} {:.1f} {:.1f}", a.age, s, a.comWorld.translate.x,
-							a.comWorld.translate.y, a.comWorld.translate.z, sky.translate.x, sky.translate.y, sky.translate.z, top->world.translate.x, top->world.translate.y,
-							top->world.translate.z);
+							a.comWorld.translate.y, a.comWorld.translate.z, sky.translate.x, sky.translate.y, sky.translate.z, skyTop.translate.x, skyTop.translate.y,
+							skyTop.translate.z);
 					}
 					if (std::isfinite(np.x + np.y + np.z + nr.w)) {
 						a.comWorld.rotate = ToMat(Slerp(nr, FromMat(a.comWorld.rotate), s));
@@ -129,90 +142,49 @@ namespace delirium
 				}
 			}
 			if (TorqueMode(a)) {
-				// Skyrim's ragdoll poses the bones: its pose copy set them for the top node it has only just put on the
-				// body, so COM's world is taken under that top node, then kept while ours glides after it
-				top->UpdateWorldData(&ud);
+				// Skyrim's ragdoll poses the bones: compute COM's world read-only (never mutate live ->world in torque
+				// mode while ShownPose is off and render threads read live bone worlds)
+				const RE::NiTransform skyTop = top->parent ? (top->parent->world * top->local) : top->local;
+				RE::NiTransform       skyParent = skyTop;
 				std::vector<RE::NiAVObject*> up;
 				for (auto* n = a.com->parent; n && n != top; n = n->parent) {
 					up.push_back(n);
 				}
 				for (auto it = up.rbegin(); it != up.rend(); ++it) {
-					(*it)->UpdateWorldData(&ud);
+					skyParent = skyParent * (*it)->local;
 				}
-				a.comWorld = a.com->parent->world * a.com->local;
-				if (a.age - a.ragdollAge < 0.45f) {
-					// trace: which body state Skyrim's pose copy drew COM from (t1 = after the last step, t0 = before it)
-					for (const auto& b : a.sky.bodies) {
-						if (b.node != a.com) {
-							continue;
-						}
-						const auto& st = b.body->motion.motionState.sweptTransform;
-						const auto* cl = reinterpret_cast<const float*>(&st.centerOfMassLocal);
-						auto bonePos = [&](const float* cw, const float* qc) {
-							const Q  qb{ qc[0], qc[1], qc[2], qc[3] };
-							const V3 pb = Sub({ cw[0], cw[1], cw[2] }, Rot(qb, { cl[0], cl[1], cl[2] }));
-							const Q  nr = Mul(qb, Conj(b.mapR));
-							const V3 np = Scl(Sub(pb, Rot(nr, Scl(b.mapT, a.scale))), 1.0f / kUnit);
-							return RE::NiPoint3(np.x, np.y, np.z);
-						};
-						const auto  p1 = bonePos(reinterpret_cast<const float*>(&st.centerOfMass1), reinterpret_cast<const float*>(&st.rotation1));
-						const auto  p0 = bonePos(reinterpret_cast<const float*>(&st.centerOfMass0), reinterpret_cast<const float*>(&st.rotation0));
-						const auto* tt = reinterpret_cast<const float*>(&st.centerOfMass0);
-						const RE::NiPoint3 dl = top->world.rotate.Transpose() * ((a.comWorld.translate - p1) * kUnit);
-						logger::info("    lag {:.3f}: drawn COM to body t1 {:.3f} m (top frame {:.3f} {:.3f} {:.3f}), to t0 {:.3f} m, t1-t0 {:.3f} m, top scale {:.3f}", a.age,
-							(a.comWorld.translate - p1).Length() * kUnit, dl.x, dl.y, dl.z, (a.comWorld.translate - p0).Length() * kUnit, (p1 - p0).Length() * kUnit,
-							top->world.scale);
-						(void)tt;
-						{
-							// trace: every node from the top down to the pelvis (local translation, game units)
-							std::vector<RE::NiAVObject*> ch;
-							for (RE::NiAVObject* n = a.ref[0]; n; n = n->parent) {
-								ch.push_back(n);
-								if (n == top) {
-									break;
-								}
-							}
-							std::string cs;
-							for (auto it = ch.rbegin(); it != ch.rend(); ++it) {
-								cs += fmt::format(" {}({:.1f} {:.1f} {:.1f})", (*it)->name.c_str(), (*it)->local.translate.x, (*it)->local.translate.y, (*it)->local.translate.z);
-							}
-							logger::info("    lag {:.3f} chain:{}", a.age, cs);
-						}
-						// trace: the bones between COM and the first bodies (no body of their own): what poses them
-						for (RE::NiAVObject* n : std::array<RE::NiAVObject*, 2>{ a.ref[0], a.ref[0] ? static_cast<RE::NiAVObject*>(a.ref[0]->parent) : nullptr }) {
-							if (!n) {
-								continue;
-							}
-							const auto& lr = n->local.rotate;
-							logger::info("    lag {:.3f}: {} (parent {}) local t {:.1f} {:.1f} {:.1f} r {:.2f} {:.2f} {:.2f} / {:.2f} {:.2f} {:.2f}", a.age, n->name.c_str(),
-								n->parent ? n->parent->name.c_str() : "-", n->local.translate.x, n->local.translate.y, n->local.translate.z, lr.entry[0][0], lr.entry[0][1],
-								lr.entry[0][2], lr.entry[1][0], lr.entry[1][1], lr.entry[1][2]);
-						}
-					}
-				}
+				a.comWorld = skyParent * a.com->local;
 			}
 			// 1. the top node glides after Skyrim's instead of jumping (FSMP and SMP gear simulate relative to it)
-			SmoothRoot(a, a_actor);
+			const bool      writeWorld = !TorqueMode(a);
+			RE::NiTransform smoothTop = top->parent ? (top->parent->world * top->local) : top->local;
+			SmoothRoot(a, a_actor, writeWorld, &smoothTop);
 			if (!a.haveCom && !TorqueMode(a)) {
 				return;
 			}
-			// 2. the nodes between it and COM, refreshed from it (only those: the bones must not move even for a moment)
+			// 2. the nodes between it and COM, computed from smoothTop (in torque mode, locals only)
 			std::vector<RE::NiAVObject*> chain;
 			for (auto* n = a.com->parent; n && n != top; n = n->parent) {
 				chain.push_back(n);
 			}
+			RE::NiTransform pw = smoothTop;
 			for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-				(*it)->UpdateWorldData(&ud);
+				pw = pw * (*it)->local;
+				if (writeWorld) {
+					(*it)->world = pw;
+				}
 			}
 			// 3. COM keeps the world transform the last pose copy gave it, and with it every bone below
-			const auto& pw = a.com->parent->world;
 			const auto  before = pw.rotate * (a.com->local.translate * pw.scale) + pw.translate;
 			const float off = (before - a.comWorld.translate).Length();
 			const auto  inv = pw.rotate.Transpose();
 			a.com->local.rotate = inv * a.comWorld.rotate;
 			a.com->local.translate = (inv * (a.comWorld.translate - pw.translate)) / pw.scale;
 			a.com->local.scale = a.comWorld.scale / pw.scale;
-			a.com->world = a.comWorld;
+			if (writeWorld) {
+				a.com->world = a.comWorld;
+				ShiftShown(a, smoothTop, true);
+			}
 			a.maxRootFix = std::max(a.maxRootFix, off);
 			if (off > 1.0f && a.rootFixLog < 10) {
 				++a.rootFixLog;
@@ -637,6 +609,7 @@ namespace delirium
 				// balance lost: hand the actor to Skyrim's own ragdoll state now, while our pose is still close to the
 				// animation Skyrim builds its ragdoll from (no push of its own); DriveRagdoll makes it follow Delirium
 				a.knockQueued = true;
+				a.vrPlanckDriven = false;
 				FreeCombat(a);  // her flag off before Skyrim's knock reads it
 				if (a.writheFor > 0.0f && !a.death) {
 					a.writheAt = a.age + (a.flying > 0 ? 0.3f : 0.7f);
@@ -737,12 +710,12 @@ namespace delirium
 			// the frame Skyrim switches to its ragdoll has no pose copy at all (and we only learn that a frame later):
 			// while knocked, put our pose on the bones here too, so a frame without a copy still draws ours. Held still
 			// too: with only Skyrim's one copy a frame, its own pose (0.1-0.2 m off ours) showed through as a twitch
-			if (a.knockQueued && !TorqueMode(a)) {
+			if (a.knockQueued && !TorqueMode(a) && !vrmods::HiggsHolds(a_actor)) {
 				if (a.copies == 0) {
 					logger::info("  age {:.3f}: the last frame had no pose copy", a.age);
 				}
 				AfterPose(a_actor, false);
-			} else if (!a.knockQueued && a.copies == 0) {
+			} else if (!a.knockQueued && !a.vrPlanckDriven && !vrmods::HiggsHolds(a_actor) && a.copies == 0) {
 				// upright, Skyrim skipped its pose copy this frame (its animation update ran without one): the bones
 				// would hold last frame's pose and the body stutters, so ours go on here
 				++a.filled;
@@ -837,12 +810,46 @@ namespace delirium
 
 	void Engine::AfterPoseImpl(RE::Actor* a_actor, bool a_postPhysics)
 	{
+		const bool higgsHeld = vrmods::HiggsHolds(a_actor);
 		for (auto& p : active_) {
 			auto& a = *p;
 			if (a.actor.get().get() != a_actor || !a_actor->Get3D(false) || !Same3D(a, a_actor)) {
 				continue;
 			}
 			++a.poses;
+			if (higgsHeld) {
+				Unshow(a);
+				return;
+			}
+			if (TorqueMode(a)) {
+				// Skyrim's ragdoll is the body: Skyrim poses the bones from it. Never call RefreshBones(a) here:
+				// ShownPose is off, so writing live node->world on a worker thread (especially against SmoothRoot's
+				// lagged top node) corrupts live bone matrices mid-render (detaching hair/boots and stretching robes).
+				Unshow(a);
+				return;
+			}
+			// Upright NPC driven through PLANCK's active ragdoll (InjectPlanckPose ran in DriveToPose):
+			// Skyrim's postPhysics pose copy just wrote the simulated Havok ragdoll pose (Delirium's pose + live VR
+			// hand/weapon collisions) straight into the skeleton. Keep ShownPose off so visual mesh, hitboxes, rigid
+			// weapons, hair, and FSMP robes stay 100% locked together.
+			if (a_postPhysics && a.vrPlanckDriven && !a.knockQueued && !a.ragdolled && (a.age - a.vrPlanckAge) < 0.15f) {
+				Unshow(a);
+				return;
+			}
+			struct WritingGuard
+			{
+				std::atomic<bool>& flag;
+				bool               active{ true };
+				explicit WritingGuard(std::atomic<bool>& f) : flag(f) { flag.store(true, std::memory_order_release); }
+				void Done()
+				{
+					if (active) {
+						flag.store(false, std::memory_order_release);
+						active = false;
+					}
+				}
+				~WritingGuard() { Done(); }
+			} writingGuard(a.shown.writing);
 			// Skyrim's animated pose in world space (the bone locals are fresh from the graph), then Delirium's bones over it
 			RefreshBones(a);
 			if (a_postPhysics && !a.ragdolled && a.sky.driver && a_actor->IsInRagdollState()) {
@@ -856,32 +863,29 @@ namespace delirium
 					InheritVelocity(a);
 				}
 			}
-			if (bodies_ && !a.ragdolled && !a.sky.linked && !a_actor->IsInRagdollState() && a.sky.InWorld()) {
-				// on her feet with her bodies in Skyrim's world ([Bodies]): from here they follow Delirium's pose
-				// (DriveRagdoll), so other bodies meet her where she is drawn, not where her animation would have her
+			if (bodies_ && !a.ragdolled && !a.sky.linked && !a_actor->IsInRagdollState() && !vrmods::Planck() && a.sky.InWorld()) {
+				// non-PLANCK fallback: on her feet with her bodies in Skyrim's world ([Bodies]): they follow Delirium's pose
 				LinkBodies(a, a_actor);
 				logger::info("{:08X}: on her feet with {} bodies in Skyrim's world: they follow Delirium's pose", a_actor->GetFormID(), a.sky.bodies.size());
 			}
 			if (TorqueMode(a)) {
-				// Skyrim's ragdoll is the body: Skyrim poses the bones from it. Not yet through F7's lead-in: Skyrim
-				// builds its ragdoll from the animation, not from our pose, and the lead-in first pulls it onto ours
-				Unshow(a);  // Skyrim poses the bones: her meshes read them again
+				// Takeover just calibrated into TorqueMode on this pose copy
+				writingGuard.Done();
+				Unshow(a);
 				return;
 			}
 			std::array<V3, 21> pos;
 			std::array<Q, 21>  rot;
-			// the live animation only from a real pose copy: on a filler frame the bones still hold our own pose from the last
-			// frame, and taking that as the pose to hold let her own fall become the target (she kept leaning into it)
-			const bool follow = followAnimation_ && !a.knockQueued && !a.filling;
+			// the live animation only from a real pre-physics pose copy: on a filler or post-physics frame the bones
+			// hold our own/ragdoll pose, not the raw animation
+			const bool follow = followAnimation_ && !a.knockQueued && !a.filling && (!a_postPhysics || !vrmods::Planck());
 			if (follow) {
 				PartsFromBones(a, pos, rot, nullptr);
 			}
 			if (a.knockQueued) {
 				// SmoothRoot refreshes the top node's world even when it leaves it where Skyrim put it: the skeleton below
 				// has to follow before WriteBones reads it (a stale NPC Root left the pelvis ~5 cm off)
-				// (only the chain from the 3D root down to NPC Root: walking the whole 3D tree reaches gear whose nif root is
-				// a plain NiNode and made it flicker again; WriteBones updates the skeleton below NPC COM itself)
-				SmoothRoot(a, a_actor);
+				SmoothRoot(a, a_actor, true, nullptr);
 				auto*                          root3d = a_actor->Get3D(false);
 				std::array<RE::NiAVObject*, 8> chain{};
 				std::size_t                    n = 0;
@@ -926,6 +930,7 @@ namespace delirium
 			WriteBones(a);
 			a.limbBlend = 1.0f;
 			KeepPrevious(a_actor->Get3D(false), a.drawnWorld);
+			writingGuard.Done();
 			if (show_) {
 				Show(a, a_actor->Get3D(false));  // her meshes draw this finished pose (body/show.cpp)
 			} else {

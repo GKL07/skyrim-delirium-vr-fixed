@@ -5,7 +5,7 @@
 // swapped while the game runs ("reload" in the command file). Bump kCoreApi when this struct changes.
 namespace delirium
 {
-	inline constexpr std::uint32_t kCoreApi = 8;
+	inline constexpr std::uint32_t kCoreApi = 9;
 
 	struct CoreApi
 	{
@@ -19,7 +19,7 @@ namespace delirium
 		bool (*busy)();
 		void (*afterAnimation)(RE::Actor* a_actor, float a_delta);
 		void (*afterPose)(RE::Actor* a_actor, bool a_postPhysics);
-		void (*driveRagdoll)(RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, bool a_after);
+		void (*driveRagdoll)(RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, void* a_output, bool a_after);
 		bool (*keepsDown)(RE::Actor* a_actor);
 		void (*onKey)(std::uint32_t a_key);
 		void (*command)(const char* a_line);  // main thread: one line of the command file
@@ -44,6 +44,9 @@ namespace delirium
 		// Skyrim VR: HIGGS's and PLANCK's mod APIs (IHiggsInterface001*, IPlanckInterface001*), null when absent. Called
 		// after init and again when the host fetches them (kPostPostLoad)
 		void (*vrMods)(void* a_higgs, void* a_planck);
+		// Skyrim VR: instant HIGGS grab/drop notifications forwarded from host-registered callbacks (safe across core hot-reloads)
+		void (*onHiggsGrab)(bool a_isLeft, RE::TESObjectREFR* a_refr);
+		void (*onHiggsDrop)(bool a_isLeft, RE::TESObjectREFR* a_refr);
 	};
 
 	using GetCoreApi = const CoreApi* (*)();

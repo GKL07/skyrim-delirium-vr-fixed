@@ -1,0 +1,119 @@
+name: Build Skyrim Delirium VR (MO2 Zip)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-vr:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone CommonLibSSE-NG (v11.0.0)
+        run: |
+          git clone --depth 1 --branch v11.0.0 https://github.com/alandtse/CommonLibSSE-NG.git extern/CommonLibSSE-NG
+
+      - name: Clone delirium-physics (skyrim branch)
+        run: |
+          git clone --depth 1 --branch skyrim https://github.com/YoucefNabil/delirium-physics.git extern/delirium-physics
+
+      - name: Setup Rust stable (edition 2024)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            extern/delirium-physics/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('extern/delirium-physics/Cargo.lock', 'extern/delirium-physics/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build delirium_physics.dll
+        working-directory: extern/delirium-physics
+        run: |
+          cargo build --release -p delirium-sdk
+          if (-not (Test-Path "target/release/delirium_physics.dll")) {
+            throw "delirium_physics.dll was not produced!"
+          }
+
+      - name: Setup MSVC 2022 (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: plugin/build/vcpkg_installed
+          key: ${{ runner.os }}-vcpkg-static-md-${{ hashFiles('plugin/vcpkg.json') }}
+
+      - name: Configure CMake (VR Release)
+        working-directory: plugin
+        run: |
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $vcpkg) { $vcpkg = "C:\vcpkg" }
+          cmake -S . -B build/vr-Release -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DDELIRIUM_RUNTIMES=vr `
+            -DCMAKE_TOOLCHAIN_FILE="$vcpkg\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
+            -DVCPKG_INSTALLED_DIR="$PWD\build\vcpkg_installed" `
+            -DCOMMONLIB_DIR="$PWD\..\extern\CommonLibSSE-NG" `
+            -DDELIRIUM_DIR="$PWD\..\extern\delirium-physics"
+
+      - name: Build SkyrimDelirium.dll and SkyrimDeliriumCore.dll
+        working-directory: plugin
+        run: |
+          cmake --build build/vr-Release --target SkyrimDelirium SkyrimDeliriumCore
+
+      - name: Package MO2-ready zip
+        run: |
+          $stage = Join-Path $PWD "dist/mo2"
+          $plugins = Join-Path $stage "SKSE/Plugins"
+          $coreDir = Join-Path $plugins "SkyrimDelirium"
+          $presetsDir = Join-Path $coreDir "Presets"
+          New-Item -ItemType Directory -Force -Path $presetsDir | Out-Null
+
+          Copy-Item "plugin/build/vr-Release/SkyrimDelirium.dll" $plugins -Force
+          Copy-Item "plugin/data/SkyrimDelirium.ini" $plugins -Force
+          Copy-Item "plugin/build/vr-Release/SkyrimDeliriumCore.dll" $coreDir -Force
+          if (Test-Path "plugin/build/vr-Release/SkyrimDeliriumCore.pdb") {
+            Copy-Item "plugin/build/vr-Release/SkyrimDeliriumCore.pdb" $coreDir -Force
+          }
+          Copy-Item "extern/delirium-physics/target/release/delirium_physics.dll" $coreDir -Force
+          Copy-Item "plugin/data/skyrim_character.json" $coreDir -Force
+          Copy-Item "plugin/data/skyrim_character_rig.txt" $coreDir -Force
+          Copy-Item "plugin/data/Presets/*.ini" $presetsDir -Force
+
+          New-Item -ItemType Directory -Force -Path "dist/out" | Out-Null
+          $zipPath = Join-Path $PWD "dist/out/Delirium-VR-Fixed-MO2.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          Get-Item $zipPath | Select-Object Name, Length
+
+      - name: Upload MO2 zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Delirium-VR-Fixed-MO2
+          path: dist/out/Delirium-VR-Fixed-MO2.zip
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/out/Delirium-VR-Fixed-MO2.zip
+          generate_release_notes: true

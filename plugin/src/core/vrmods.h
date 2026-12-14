@@ -12,6 +12,9 @@ namespace delirium::vrmods
 
 	// either HIGGS hand holds this actor (a grabbed body part counts): Delirium keeps its hands off her
 	[[nodiscard]] bool HiggsHolds(const RE::Actor* a_actor);
+	// instant event notifications from HIGGS AddGrabbedCallback / AddDroppedCallback (forwarded by host)
+	void OnHiggsGrab(bool a_isLeft, RE::TESObjectREFR* a_refr);
+	void OnHiggsDrop(bool a_isLeft, RE::TESObjectREFR* a_refr);
 	// she was in a HIGGS hand less than a_seconds ago: HIGGS/PLANCK are still putting her bodies back (taking her then
 	// blew Delirium's body up: limbs at 500 m/s, the head 40 m up)
 	[[nodiscard]] bool HiggsHeldRecently(const RE::Actor* a_actor, float a_seconds);

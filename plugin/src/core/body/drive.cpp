@@ -2,6 +2,12 @@
 // the bodies' targets, the root and the bones written back.
 #include "shared.h"
 
+#include <RE/H/hkaSkeleton.h>
+#include <RE/H/hkbBehaviorGraph.h>
+#include <RE/H/hkbCharacter.h>
+#include <RE/H/hkbCharacterSetup.h>
+#include <RE/H/hkbGeneratorOutput.h>
+
 namespace delirium
 {
 	namespace
@@ -418,8 +424,230 @@ namespace delirium
 		a_pos = Add(bp, Rot(br, Scl(l.mapT, a.scale)));
 	}
 
-	void Engine::DriveRagdoll(RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, bool a_after)
+	bool Engine::InjectPlanckPose(Active& a, RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, RE::hkbGeneratorOutput* a_output)
 	{
+		if (!a_output || !a_output->tracks || !a_driver || !a_driver->character || !a_driver->character->setup || !a_driver->character->behaviorGraph) {
+			return false;
+		}
+		auto* graph = reinterpret_cast<RE::BShkbAnimationGraph*>(a_driver->character->behaviorGraph->userData);
+		if (!graph || graph->holder != a_actor) {
+			return false;
+		}
+		const auto* animSkel = a_driver->character->setup->animationSkeleton.get();
+		if (!animSkel) {
+			return false;
+		}
+		auto* tracks = a_output->tracks;
+		if (tracks->masterHeader.numTracks <= static_cast<std::int32_t>(RE::hkbGeneratorOutput::StandardTracks::kPose)) {
+			return false;
+		}
+		auto& wfmHdr = tracks->trackHeaders[static_cast<std::size_t>(RE::hkbGeneratorOutput::StandardTracks::kWorldFromModel)];
+		auto& poseHdr = tracks->trackHeaders[static_cast<std::size_t>(RE::hkbGeneratorOutput::StandardTracks::kPose)];
+		if (wfmHdr.onFraction <= 0.0f || poseHdr.onFraction <= 0.0f) {
+			return false;
+		}
+		if (wfmHdr.elementSizeBytes != static_cast<std::int16_t>(sizeof(RE::hkQsTransform)) ||
+			poseHdr.elementSizeBytes != static_cast<std::int16_t>(sizeof(RE::hkQsTransform))) {
+			return false;
+		}
+		const int numPoses = poseHdr.numData;
+		if (numPoses <= 0 || static_cast<std::uint32_t>(numPoses) > graph->boneNodes.size() ||
+			numPoses > static_cast<int>(animSkel->parentIndices.size())) {
+			return false;
+		}
+		// Cache bone indices for this animation graph (1-to-1 with graph->boneNodes)
+		if (a.vrBoneGraph != graph) {
+			a.vrBoneGraph = graph;
+			a.vrComIdx = -1;
+			a.vrRefIdx.fill(-1);
+			for (int k = 0; k < numPoses; ++k) {
+				auto* n = graph->boneNodes[static_cast<std::uint32_t>(k)].node;
+				if (!n) {
+					continue;
+				}
+				if (n == a.com) {
+					a.vrComIdx = k;
+				}
+				for (std::size_t i = 0; i < 21; ++i) {
+					if (n == a.ref[i]) {
+						a.vrRefIdx[i] = k;
+					}
+				}
+			}
+		}
+		if (a.vrComIdx < 0 || a.vrRefIdx[0] < 0) {
+			return false;
+		}
+
+		const float hkScale = RE::bhkWorld::GetWorldScale();
+		const float invHkScale = RE::bhkWorld::GetWorldScaleInverse();
+		auto fromHkQs = [invHkScale](const RE::hkQsTransform& t) -> RE::NiTransform {
+			RE::NiTransform out;
+			const auto&     tr = t.translation.quad.m128_f32;
+			const auto&     rq = t.rotation.vec.quad.m128_f32;
+			const auto&     sc = t.scale.quad.m128_f32;
+			// hkbGeneratorOutput TRACK_WORLD_FROM_MODEL and TRACK_POSE translations are in Havok meters
+			out.translate = { tr[0] * invHkScale, tr[1] * invHkScale, tr[2] * invHkScale };
+			Q           q{ rq[0], rq[1], rq[2], rq[3] };
+			const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+			if (n > 1e-6f) {
+				q = { q.x / n, q.y / n, q.z / n, q.w / n };
+			} else {
+				q = {};
+			}
+			out.rotate = ToMat(q);
+			out.scale = (std::isfinite(sc[0]) && sc[0] > 1e-4f) ? sc[0] : 1.0f;
+			return out;
+		};
+		auto toHkQs = [hkScale](const RE::NiTransform& x) -> RE::hkQsTransform {
+			RE::hkQsTransform out;
+			out.translation = RE::hkVector4(x.translate.x * hkScale, x.translate.y * hkScale, x.translate.z * hkScale, 0.0f);
+			const Q q = FromMat(x.rotate);
+			out.rotation.vec = RE::hkVector4(q.x, q.y, q.z, q.w);
+			const float s = (std::isfinite(x.scale) && x.scale > 1e-4f) ? x.scale : 1.0f;
+			out.scale = RE::hkVector4(s, s, s, s);
+			return out;
+		};
+
+		auto* basePtr = reinterpret_cast<char*>(tracks);
+		auto* wfmPtr = reinterpret_cast<RE::hkQsTransform*>(basePtr + wfmHdr.dataOffset);
+		auto* posePtr = reinterpret_cast<RE::hkQsTransform*>(basePtr + poseHdr.dataOffset);
+		auto* ch = a_driver->character;
+		// PLANCK's copyFootIkToPoseTrack overwrites TRACK_POSE from character->poseLocal when foot IK is on:
+		// read from poseLocal when that path will run, and write our pose to both tracks.
+		const bool              hasCharPose = ch->poseLocal && ch->numPoseLocal >= numPoses;
+		const bool              useCharPose = hasCharPose && graph->doFootIK && ch->footIkDriver;
+		const RE::hkQsTransform* srcPose = useCharPose ? ch->poseLocal : posePtr;
+
+		const RE::NiTransform       wfmT = fromHkQs(*wfmPtr);
+		std::vector<RE::NiTransform> local(static_cast<std::size_t>(numPoses));
+		std::vector<RE::NiTransform> world(static_cast<std::size_t>(numPoses));
+		const auto&                  parents = animSkel->parentIndices;
+		for (int k = 0; k < numPoses; ++k) {
+			local[static_cast<std::size_t>(k)] = fromHkQs(srcPose[k]);
+			const int p = parents[k];
+			world[static_cast<std::size_t>(k)] = (p >= 0 && p < k) ? (world[static_cast<std::size_t>(p)] * local[static_cast<std::size_t>(k)]) : (wfmT * local[static_cast<std::size_t>(k)]);
+		}
+
+		// Before overwriting with Delirium's pose, feed Skyrim's genuine raw animation pose into SetZeroPose
+		if (followAnimation_ && !a.knockQueued) {
+			bool haveAll = true;
+			for (std::size_t i = 0; i < 21; ++i) {
+				if (a.vrRefIdx[i] < 0) {
+					haveAll = false;
+					break;
+				}
+			}
+			if (haveAll) {
+				std::array<V3, 21> zp{};
+				std::array<Q, 21>  zr{};
+				for (std::size_t i = 0; i < 21; ++i) {
+					const auto& wf = world[static_cast<std::size_t>(a.vrRefIdx[i])];
+					zr[i] = Mul(FromMat(wf.rotate), Conj(rig_[i].offset));
+					const V3 anchor = a.anchor[i];
+					if (i == 0) {
+						const auto rel = (wf.translate - a.origin) * kUnit;
+						zp[0] = Sub({ rel.x, rel.y, rel.z }, Rot(zr[0], anchor));
+					} else {
+						const auto pa = static_cast<std::size_t>(kParent[i]);
+						zp[i] = Sub(Add(zp[pa], Rot(zr[pa], a.inParent[i])), Rot(zr[i], anchor));
+					}
+				}
+				StandingLegs(a, zp, zr);
+				SetZeroPose(a, zp, zr);
+			}
+		}
+
+		// 1. Move NPC COM so the pelvis lands on Delirium's pelvis world position
+		{
+			float p[3]{}, q[4]{};
+			dl.nm_agent_get_part_transform(a.agent, 0, p, q);
+			if (!std::isfinite(p[0] + p[1] + p[2] + q[0] + q[1] + q[2] + q[3])) {
+				return false;
+			}
+			const V3              j = Add({ p[0], p[1], p[2] }, Rot({ q[0], q[1], q[2], q[3] }, a.anchor[0]));
+			const RE::NiPoint3    want = a.origin + RE::NiPoint3(j.x, j.y, j.z) / kUnit;
+			const int             comParent = parents[a.vrComIdx];
+			const RE::NiTransform pw = (comParent >= 0 && comParent < numPoses) ? world[static_cast<std::size_t>(comParent)] : wfmT;
+			if (pw.scale <= 1e-4f || !std::isfinite(pw.translate.x + pw.translate.y + pw.translate.z)) {
+				return false;
+			}
+			const RE::NiPoint3 d = (want - world[static_cast<std::size_t>(a.vrRefIdx[0])].translate) * a.blend;
+			local[static_cast<std::size_t>(a.vrComIdx)].translate += (pw.rotate.Transpose() * d) / pw.scale;
+			// Refresh world transforms from comIdx onward (topologically sorted)
+			for (int k = a.vrComIdx; k < numPoses; ++k) {
+				const int par = parents[k];
+				world[static_cast<std::size_t>(k)] = (par >= 0 && par < k) ? (world[static_cast<std::size_t>(par)] * local[static_cast<std::size_t>(k)]) : (wfmT * local[static_cast<std::size_t>(k)]);
+			}
+		}
+
+		// 2. Write each Delirium part's rotation into its animation bone local transform
+		const float w = std::clamp(a.blend * a.limbBlend, 0.0f, 1.0f);
+		for (std::size_t i = 0; i < 21; ++i) {
+			if (!rig_[i].write || a.vrRefIdx[i] < 0) {
+				continue;
+			}
+			const int idx = a.vrRefIdx[i];
+			const int par = parents[idx];
+			// Ensure parent chain world transforms are fresh
+			if (par >= 0 && par < numPoses) {
+				std::array<int, 16> chain{};
+				std::size_t         cn = 0;
+				for (int cur = par; cur >= 0 && cn < chain.size(); cur = parents[cur]) {
+					chain[cn++] = cur;
+				}
+				while (cn > 0) {
+					const int c = chain[--cn];
+					const int cp = parents[c];
+					world[static_cast<std::size_t>(c)] = (cp >= 0 && cp < c) ? (world[static_cast<std::size_t>(cp)] * local[static_cast<std::size_t>(c)]) : (wfmT * local[static_cast<std::size_t>(c)]);
+				}
+			}
+			float p[3]{}, q[4]{};
+			dl.nm_agent_get_part_transform(a.agent, static_cast<std::int32_t>(i), p, q);
+			if (!std::isfinite(q[0] + q[1] + q[2] + q[3])) {
+				continue;
+			}
+			const RE::NiMatrix3 pRot = (par >= 0 && par < numPoses) ? world[static_cast<std::size_t>(par)].rotate : wfmT.rotate;
+			const RE::NiMatrix3 want = ToMat(Mul({ q[0], q[1], q[2], q[3] }, rig_[i].offset));
+			const RE::NiMatrix3 ours = pRot.Transpose() * want;
+			auto&               loc = local[static_cast<std::size_t>(idx)];
+			loc.rotate = w >= 1.0f ? ours : ToMat(Slerp(FromMat(loc.rotate), FromMat(ours), w));
+			world[static_cast<std::size_t>(idx)] = (par >= 0 && par < numPoses) ? (world[static_cast<std::size_t>(par)] * loc) : (wfmT * loc);
+		}
+
+		// 3. Commit modified transforms back to both TRACK_POSE and character->poseLocal
+		auto commit = [&](int k) {
+			if (k < 0 || k >= numPoses) {
+				return;
+			}
+			const RE::hkQsTransform t = toHkQs(local[static_cast<std::size_t>(k)]);
+			posePtr[k] = t;
+			if (hasCharPose) {
+				const_cast<RE::hkQsTransform*>(ch->poseLocal)[k] = t;
+			}
+		};
+		commit(a.vrComIdx);
+		for (std::size_t i = 0; i < 21; ++i) {
+			if (rig_[i].write && a.vrRefIdx[i] >= 0) {
+				commit(a.vrRefIdx[i]);
+			}
+		}
+
+		a.vrPlanckDriven = true;
+		a.vrPlanckAge = a.age;
+		if (!a.vrLoggedPlanck) {
+			a.vrLoggedPlanck = true;
+			logger::info("{:08X}: upright pose handed to PLANCK active ragdoll (full VR hand collision, HIGGS grab, and hitbox sync)", a_actor->GetFormID());
+		}
+		return true;
+	}
+
+	void Engine::DriveRagdoll(RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, void* a_output, bool a_after)
+	{
+		// Instant HIGGS grab yield: never fight HIGGS's grab constraint for even a single physics substep
+		if (vrmods::HiggsHolds(a_actor)) {
+			return;
+		}
 		std::scoped_lock l(lock_);
 		for (auto& p : active_) {
 			auto& a = *p;
@@ -429,6 +657,32 @@ namespace delirium
 			a.sky.driver = a_driver;
 			if (!a_after) {
 				++a.physSteps;
+			}
+			// Upright NPC with PLANCK active: feed Delirium's pose straight into hkbGeneratorOutput before PLANCK's
+			// DriveToPoseHook so PLANCK drives the Havok ragdoll natively (no warp-eject, no velocity-overwrite fighting
+			// VR hands/weapons/HIGGS grabs, and 1:1 visual/hitbox sync). Check a_driver->ragdoll->rigidBodies directly
+			// instead of a.sky.InWorld() so this works on frame 0 before LinkSkyrim() populates a.sky.bodies.
+			bool ragdollInWorld = false;
+			if (!a.ragdolled && !a.knockQueued && !a_actor->IsInRagdollState() && vrmods::Planck() && a_driver->ragdoll) {
+				for (auto* b : a_driver->ragdoll->rigidBodies) {
+					if (b && b->world) {
+						ragdollInWorld = true;
+						break;
+					}
+				}
+			}
+			if (ragdollInWorld) {
+				if (!a_after) {
+					if (InjectPlanckPose(a, a_actor, a_driver, static_cast<RE::hkbGeneratorOutput*>(a_output))) {
+						++a.drives;
+						return;
+					}
+					a.vrPlanckDriven = false;
+				} else if (a.vrPlanckDriven) {
+					return;
+				}
+			} else {
+				a.vrPlanckDriven = false;
 			}
 			if (!a.sky.linked || !a_driver->ragdoll) {
 				return;
@@ -507,7 +761,7 @@ namespace delirium
 		});
 	}
 
-	bool Engine::SmoothRoot(Active& a, RE::Actor* a_actor)
+	bool Engine::SmoothRoot(Active& a, RE::Actor* a_actor, bool a_writeWorld, RE::NiTransform* a_outTop)
 	{
 		// Going ragdoll, Skyrim puts the skeleton's top node onto the tumbling body: it turns 30 deg a frame and jumps
 		// from her feet to her hips (60+ units) in one frame. Our bones hide it (they are posed in world space), but the
@@ -519,29 +773,41 @@ namespace delirium
 		if (!top || !a.haveDrawnRoot) {
 			return false;
 		}
-		RE::NiUpdateData ud{};
-		top->UpdateWorldData(&ud);  // Skyrim may just have set its local
+		// Compute Skyrim's fresh top world transform read-only from top->local (never flash live top->world to unlagged pose).
+		const RE::NiTransform skyTop = top->parent ? (top->parent->world * top->local) : top->local;
 		const float dt = std::max(a.age - a.drawnAge, 0.0f);
-		const Q     sky = FromMat(top->world.rotate);
+		const Q     sky = FromMat(skyTop.rotate);
 		const float gap = Angle(sky, a.drawnRootQ);
 		const float step = kRootRate * dt;
-		const RE::NiPoint3 skyT = top->world.translate;
+		const RE::NiPoint3 skyT = skyTop.translate;
 		const float        dist = (skyT - a.drawnRootT).Length();
 		const float        reach = kRootSpeed * dt;
 		if (gap < 1e-4f && dist < 0.01f) {
+			if (a_outTop) {
+				*a_outTop = skyTop;
+			}
+			if (a_writeWorld) {
+				top->world = skyTop;
+			}
 			return false;  // still where we left it: nothing new from Skyrim (the lag stays what it was)
 		}
-		auto remember = [&]() {
-			a.drawnRootQ = FromMat(top->world.rotate);
-			a.drawnRootT = top->world.translate;
+		auto remember = [&](const RE::NiTransform& a_w) {
+			a.drawnRootQ = FromMat(a_w.rotate);
+			a.drawnRootT = a_w.translate;
 			a.drawnAge = a.age;
 		};
 		if (gap <= step && dist <= reach) {
 			a.rootLag = 0.0f;
-			remember();
+			if (a_outTop) {
+				*a_outTop = skyTop;
+			}
+			if (a_writeWorld) {
+				top->world = skyTop;
+			}
+			remember(skyTop);
 			return false;
 		}
-		const RE::NiMatrix3 want = gap <= step ? top->world.rotate : ToMat(Slerp(a.drawnRootQ, sky, step / gap));
+		const RE::NiMatrix3 want = gap <= step ? skyTop.rotate : ToMat(Slerp(a.drawnRootQ, sky, step / gap));
 		const RE::NiPoint3  wantT = dist <= reach ? skyT : a.drawnRootT + (skyT - a.drawnRootT) * (reach / dist);
 		if (top->parent) {
 			const auto& pw = top->parent->world;
@@ -553,8 +819,14 @@ namespace delirium
 		}
 		a.rootLag = std::max(gap - step, 0.0f) + std::max(dist - reach, 0.0f) * 0.01f;  // ~1 deg per 1.75 units
 		a.maxRootLag = std::max(a.maxRootLag, a.rootLag);
-		top->UpdateWorldData(&ud);  // the top node only: the caller refreshes what hangs below it
-		remember();
+		const RE::NiTransform smoothTop = top->parent ? (top->parent->world * top->local) : top->local;
+		if (a_outTop) {
+			*a_outTop = smoothTop;
+		}
+		if (a_writeWorld) {
+			top->world = smoothTop;  // the top node only: the caller refreshes what hangs below it
+		}
+		remember(smoothTop);
 		return true;
 	}
 

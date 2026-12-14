@@ -38,6 +38,7 @@ namespace delirium
 		{
 			RE::NiTransform drawn;  // what her skins read
 			RE::NiTransform next;   // the finished pose, drawn from the next render frame on (PublishShown)
+			bool            belowCom{};  // hangs below NPC COM (ShiftShown moves it by deltaCom, else deltaTop)
 		};
 		// a bone of hers whose world a physics mod may write after Show (SMP cloth, hair, breasts), and the nearest
 		// bone above it in the copy, which it is drawn from (PhysicsIn)
@@ -50,6 +51,12 @@ namespace delirium
 		std::unordered_map<RE::NiAVObject*, Bone>      bones;
 		std::vector<Follow>                            follow;  // this frame's, parents first
 		std::vector<RE::NiPointer<RE::NiSkinInstance>> skins;
+		RE::NiTransform                                topWorld{};
+		RE::NiTransform                                comWorld{};
+		bool                                           haveTopWorld{}, haveComWorld{};
+		std::size_t                                    lastNodeCount{};
+		int                                            scanTick{};
+		std::atomic<bool>                              writing{ false };  // AfterPose is writing live bones right now
 		int                                            published{}, held{};  // frames, for the release log
 		bool                                           heldLast{};          // the last Present held her pose back
 	};
@@ -108,7 +115,7 @@ namespace delirium
 		void AfterAnimation(RE::Actor* a_actor, float a_delta);  // after Skyrim's animation update: steps the physics
 		void AfterPose(RE::Actor* a_actor, bool a_postPhysics);
 		void AfterPoseImpl(RE::Actor* a_actor, bool a_postPhysics);  // right after Skyrim copied its pose into the bones: ours go on
-		void DriveRagdoll(RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, bool a_after);  // around Skyrim's ragdoll drive
+		void DriveRagdoll(RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, void* a_output, bool a_after);  // around Skyrim's ragdoll drive
 		static bool Busy();                                     // any body active (cheap, no lock)
 		bool KeepsDown(RE::Actor* a_actor);                     // Delirium still moves this fallen body: no get-up yet
 		void AfterRootMove(RE::Actor* a_actor);                 // Skyrim just put the 3D root on the actor: our bones stay put
@@ -277,6 +284,15 @@ namespace delirium
 			V3                                 shotPelvis, shotDir;
 			// the last push (age, N s): a hit and its stagger come together and push once, the stronger one
 			float                              lastPushAt{ -10.0f }, lastPush{};
+			// VR + PLANCK upright cooperation: Delirium injects its pose into hkbGeneratorOutput before PLANCK's driveToPose,
+			// so PLANCK drives the Havok ragdoll to Delirium's pose with full hand collision, HIGGS grab, and hitbox sync
+			bool                               vrPlanckDriven{};
+			float                              vrPlanckAge{ -10.0f };
+			bool                               vrLoggedPlanck{};
+			const void*                        vrBoneGraph{};
+			int                                vrComIdx{ -1 };
+			std::array<int, 21>                vrRefIdx{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+			std::vector<RE::NiAVObject*>       nodeStack;
 		};
 
 		bool Activate(RE::Actor* a_actor, bool a_takeover = false, bool a_death = false);
@@ -407,8 +423,10 @@ namespace delirium
 		void WriteBones(Active& a_act);
 		// body/show.cpp: her meshes read the finished pose (Active::shown), not the bones while they are written
 		void Show(Active& a, RE::NiAVObject* a_root);
+		void ShiftShown(Active& a, const RE::NiTransform& a_topWorld, bool a_useCom);
 		void Unshow(Active& a);
-		bool SmoothRoot(Active& a, RE::Actor* a_actor);  // ragdolled: the top node turns no faster than cloth physics allows (true: moved)
+		bool SmoothRoot(Active& a, RE::Actor* a_actor, bool a_writeWorld = true, RE::NiTransform* a_outTop = nullptr);  // ragdolled: the top node turns no faster than cloth physics allows
+		bool InjectPlanckPose(Active& a, RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, RE::hkbGeneratorOutput* a_output);
 		void AddWorld(Active& a, RE::Actor* a_actor, const RE::NiPoint3& a_center, bool a_quiet);  // Skyrim's collision around a_center
 		void LinkBodies(Active& a, RE::Actor* a_actor);  // which of Skyrim's ragdoll bodies sits on which Delirium part (sky.linked)
 		void Calibrate(Active& a, RE::Actor* a_actor);   // she went down: the links again, and Skyrim's joints eased for our torques

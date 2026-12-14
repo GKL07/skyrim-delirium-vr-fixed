@@ -178,7 +178,47 @@ namespace delirium
 		if ((down || upright) && vrMeetStrikes_) {
 			Strikes(a_actor, down);
 		}
-		if (down || !Stands(a_actor) || !vrMeetWorld_) {
+		if (!vrMeetWorld_) {
+			return;
+		}
+		// On VR with PLANCK, PLANCK already owns adding/removing nearby NPC ragdolls in Skyrim's Havok world.
+		// Calling AddRagdollToWorld/RemoveRagdollFromWorld here races with PLANCK's active ragdoll table and crashes.
+		// Instead, enable biped/deadbip collision filter bits once and passively track any actor whose ragdoll bodies
+		// are already in the world (standing OR ragdolled) so Others() and Strikes() have full NPC-on-NPC awareness.
+		if (vrmods::Planck()) {
+			static std::atomic<bool> s_collideQueued{ false };
+			if (!world::FilterApplied() && !s_collideQueued.exchange(true)) {
+				g_tasks->AddTask([]() {
+					if (Engine::Get().bodies_) {
+						world::Collide();
+					}
+					s_collideQueued.store(false, std::memory_order_release);
+				});
+			}
+			{
+				const auto       now = std::chrono::steady_clock::now();
+				std::scoped_lock l(meetLock_);
+				auto&            last = lookedAt_[a_actor->GetFormID()];
+				if (now - last < std::chrono::milliseconds(500)) {
+					return;
+				}
+				last = now;
+				if (lookedAt_.size() > 256) {
+					std::erase_if(lookedAt_, [&](const auto& p) { return now - p.second > std::chrono::seconds(10); });
+				}
+			}
+			if (a_actor->IsDisabled() || !a_actor->Get3D(false)) {
+				world::Untrack(a_actor);
+				return;
+			}
+			if (!world::Bodies(a_actor).at.empty()) {
+				world::Track(a_actor);
+			} else {
+				world::Untrack(a_actor);
+			}
+			return;
+		}
+		if (down || !Stands(a_actor)) {
 			return;
 		}
 		// her bodies are looked at twice a second, each NPC on her own clock
@@ -209,7 +249,7 @@ namespace delirium
 		}
 		if (in) {
 			// nobody of Delirium's near her any more: the bodies we put in go out again, and she is Skyrim's alone
-			if (calm && std::ranges::contains(world::Added(), a_actor->CreateRefHandle())) {
+			if (calm && world::IsAdded(a_actor->CreateRefHandle())) {
 				g_tasks->AddTask([h = a_actor->CreateRefHandle()]() {
 					if (const auto a = h.get(); a && Stands(a.get()) && !Engine::Get().Upright(a.get())) {
 						world::Remove(a.get());

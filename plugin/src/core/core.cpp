@@ -41,7 +41,7 @@ namespace
 	bool Busy() { return Engine::Busy(); }
 	void AfterAnimation(RE::Actor* a, float d) { Engine::Get().AfterAnimation(a, d); }
 	void AfterPose(RE::Actor* a, bool p) { Engine::Get().AfterPose(a, p); }
-	void DriveRagdoll(RE::Actor* a, RE::hkbRagdollDriver* d, float dt, bool after) { Engine::Get().DriveRagdoll(a, d, dt, after); }
+	void DriveRagdoll(RE::Actor* a, RE::hkbRagdollDriver* d, float dt, void* out, bool after) { Engine::Get().DriveRagdoll(a, d, dt, out, after); }
 	bool KeepsDown(RE::Actor* a) { return Engine::Get().KeepsDown(a); }
 	void OnKey(std::uint32_t k) { Engine::Get().OnKey(k); }
 	void Command(const char* l) { Engine::Get().Command(l); }
@@ -53,9 +53,11 @@ namespace
 	bool OnBump(RE::Actor* a, RE::Actor* b) { return Engine::Get().OnBump(a, b); }
 	void FrameSync() { delirium::FrameSync(); }
 	void VrMods(void* h, void* p) { delirium::vrmods::Set(h, p); }
+	void OnHiggsGrab(bool l, RE::TESObjectREFR* r) { delirium::vrmods::OnHiggsGrab(l, r); }
+	void OnHiggsDrop(bool l, RE::TESObjectREFR* r) { delirium::vrmods::OnHiggsDrop(l, r); }
 
 	constexpr delirium::CoreApi kApi{ delirium::kCoreApi, Init, DataLoaded, Shutdown, Busy, AfterAnimation, AfterPose, DriveRagdoll, KeepsDown,
-		OnKey, Command, OnHitData, OnStagger, OnKill, Menu, SettingsFileChanged, OnBump, FrameSync, VrMods };
+		OnKey, Command, OnHitData, OnStagger, OnKill, Menu, SettingsFileChanged, OnBump, FrameSync, VrMods, OnHiggsGrab, OnHiggsDrop };
 }
 
 extern "C" __declspec(dllexport) const delirium::CoreApi* DeliriumCore_Get() { return &kApi; }

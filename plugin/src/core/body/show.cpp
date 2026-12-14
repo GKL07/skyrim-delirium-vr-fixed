@@ -36,7 +36,7 @@ namespace delirium
 
 		void Retire(Bones&& a_bones)
 		{
-			const auto      now = std::chrono::steady_clock::now();
+			const auto       now = std::chrono::steady_clock::now();
 			std::scoped_lock l(g_retiredLock);
 			std::erase_if(g_retired, [&](const auto& r) { return now - r.first > std::chrono::seconds(1); });
 			if (!a_bones.empty()) {
@@ -52,11 +52,30 @@ namespace delirium
 #if defined(EXCLUSIVE_SKYRIM_FLAT)
 		::CRITICAL_SECTION* SkinLock(RE::NiSkinInstance* a_skin) { return reinterpret_cast<::CRITICAL_SECTION*>(&a_skin->lock); }
 #else
-		// VR PORT TODO: Skyrim VR's NiSkinInstance has no lock (offset 0x60 is something else), so there is nothing to
-		// hold against the render thread. Until a VR-safe sync point is found, publishing does not lock (may tear a frame).
+		// Skyrim VR's NiSkinInstance has no lock (offset 0x60 is something else), so never enter it on VR.
 		// SE/AE in a multi-runtime build: the lock is still at 0x60 there.
 		::CRITICAL_SECTION* SkinLock(RE::NiSkinInstance* a_skin) { return reinterpret_cast<::CRITICAL_SECTION*>(reinterpret_cast<std::uint8_t*>(a_skin) + 0x60); }
 #endif
+
+		void LockOneSkin(RE::NiSkinInstance* a_skin)
+		{
+#if !defined(EXCLUSIVE_SKYRIM_FLAT)
+			if (REL::Module::IsVR()) {
+				return;
+			}
+#endif
+			EnterCriticalSection(SkinLock(a_skin));
+		}
+
+		void UnlockOneSkin(RE::NiSkinInstance* a_skin)
+		{
+#if !defined(EXCLUSIVE_SKYRIM_FLAT)
+			if (REL::Module::IsVR()) {
+				return;
+			}
+#endif
+			LeaveCriticalSection(SkinLock(a_skin));
+		}
 
 		// her skins all at once, never waiting: false (none held) while a render thread builds one's matrices (it holds
 		// the skin's lock for that)
@@ -102,7 +121,7 @@ namespace delirium
 		// written as a world transform by someone since its parent's update (SMP writes world only): no longer parent * local
 		bool WrittenOver(const RE::NiAVObject* a_node, const RE::NiAVObject* a_parent)
 		{
-			const auto e = a_parent->world * a_node->local;
+			const auto  e = a_parent->world * a_node->local;
 			const auto& w = a_node->world;
 			if ((e.translate - w.translate).Length() > 0.01f) {
 				return true;
@@ -122,29 +141,55 @@ namespace delirium
 		// stays as Show copied it.
 		void PhysicsIn(ShownPose& a_p)
 		{
+			if (a_p.writing.load(std::memory_order_acquire)) {
+				return;
+			}
 			for (auto& f : a_p.follow) {
-				if (f.node->parent == f.parent.get() && WrittenOver(f.node.get(), f.parent.get())) {
-					f.bone->next = f.anchorBone->next * (f.anchor->world.Invert() * f.node->world);
+				if (f.node->parent != f.parent.get()) {
+					continue;
 				}
+				const auto& aw = f.anchor->world;
+				const auto& nw = f.node->world;
+				if (!std::isfinite(aw.translate.x + aw.translate.y + aw.translate.z + aw.scale) ||
+					!std::isfinite(nw.translate.x + nw.translate.y + nw.translate.z + nw.scale) ||
+					aw.scale <= 1e-4f || nw.scale <= 1e-4f) {
+					continue;
+				}
+				// Guard against exploded FSMP/HDT-SMP robe/hair bones (spaghetti stretch on frame spikes or teleports)
+				if ((nw.translate - aw.translate).Length() > 120.0f) {
+					continue;
+				}
+				if (WrittenOver(f.node.get(), f.parent.get())) {
+					const auto rel = aw.Invert() * nw;
+					if (std::isfinite(rel.translate.x + rel.translate.y + rel.translate.z + rel.scale) &&
+						rel.scale > 0.25f && rel.scale < 4.0f) {
+						f.bone->next = f.anchorBone->next * rel;
+					}
+				}
+			}
+		}
+
+		void PublishOne(ShownPose& a_p)
+		{
+			// a render thread still on one of her skins: her pose waits for the next frame (never twice in a row: a
+			// torn frame rather than a stuck pose)
+			const bool locked = LockSkins(a_p);
+			if (!locked && !a_p.heldLast) {
+				a_p.heldLast = true;
+				++a_p.held;
+				return;
+			}
+			Publish(a_p);
+			a_p.heldLast = false;
+			if (locked) {
+				UnlockSkins(a_p);
 			}
 		}
 
 		void PublishAll()
 		{
 			for (auto* p : g_shown) {
-				// a render thread still on one of her skins: her pose waits for the next frame (never twice in a row: a
-				// torn frame rather than a stuck pose)
-				const bool locked = LockSkins(*p);
-				if (!locked && !p->heldLast) {
-					p->heldLast = true;
-					++p->held;
-					continue;
-				}
-				Publish(*p);
-				p->heldLast = false;
-				if (locked) {
-					UnlockSkins(*p);
-				}
+				PublishOne(*p);
 			}
 		}
 
@@ -180,16 +225,91 @@ namespace delirium
 				b.next = node->world;
 			}
 		}
-		// the bones a physics mod may write over before she is drawn, each with the nearest copied bone above it, parents first
-		p.follow.clear();
-		{
+		if (a_root) {
+			p.topWorld = a_root->world;
+			p.haveTopWorld = true;
+		}
+		if (a.com) {
+			p.comWorld = a.com->world;
+			p.haveComWorld = true;
+		}
+		auto isBelowCom = [&](RE::NiAVObject* a_node) {
+			for (auto* up = a_node; up; up = up->parent) {
+				if (up == a.com) {
+					return true;
+				}
+			}
+			return false;
+		};
+		const bool nodesChanged = a.drawnWorld.size() != p.lastNodeCount;
+		const bool needScan = p.skins.empty() || nodesChanged || ++p.scanTick >= 30;
+		bool       addedBones = false;
+		if (needScan) {
+			p.scanTick = 0;
+			// meshes that still read the live bones (new ones: gear put on, blood decals) move over to the copy
+			a.nodeStack.clear();
+			a.nodeStack.push_back(a_root);
+			while (!a.nodeStack.empty()) {
+				auto* n = a.nodeStack.back();
+				a.nodeStack.pop_back();
+				if (auto* g = n->AsGeometry()) {
+					auto* skin = g->GetGeometryRuntimeData().skinInstance.get();
+					if (skin && skin->skinData && skin->bones && skin->boneWorldTransforms) {
+						bool moved = false;
+						LockOneSkin(skin);
+						for (std::uint32_t i = 0; i < skin->skinData->bones; ++i) {
+							auto* b = skin->bones[i];
+							if (b && skin->boneWorldTransforms[i] == &b->world && a.drawnWorld.contains(b)) {
+								auto [it, inserted] = p.bones.try_emplace(b, ShownPose::Bone{ b->world, b->world, isBelowCom(b) });
+								skin->boneWorldTransforms[i] = &it->second.drawn;
+								moved = true;
+								addedBones |= inserted;
+							}
+						}
+						UnlockOneSkin(skin);
+						if (moved && std::ranges::find(p.skins, skin, [](const auto& s) { return s.get(); }) == p.skins.end()) {
+							p.skins.emplace_back(skin);
+						}
+					}
+				}
+				if (auto* node = n->AsNode()) {
+					for (auto& c : node->GetChildren()) {
+						if (c) {
+							a.nodeStack.push_back(c.get());
+						}
+					}
+				}
+			}
+		}
+		// rebuild p.follow only when new bones/skins were added or the 3D node count changed (instead of sorting every frame).
+		// Exclude core skeleton/ragdoll bones driven by Delirium & Skyrim (NPC Head, Spine2, Thigh/Calf/Foot, Arms, COM)
+		// so a concurrent pose copy can never false-trigger WrittenOver() and tear non-SMP head/hair/boot meshes.
+		if (addedBones || nodesChanged || (p.follow.empty() && !p.bones.empty())) {
+			auto isCoreRigBone = [&](const RE::NiAVObject* a_node) {
+				if (a_node == a.com) {
+					return true;
+				}
+				for (std::size_t i = 0; i < 21; ++i) {
+					if (a_node == a.ref[i] || a_node == a.ja[i] || a_node == a.jb[i]) {
+						return true;
+					}
+				}
+				for (const auto& b : a.sky.bodies) {
+					if (a_node == b.node) {
+						return true;
+					}
+				}
+				return false;
+			};
+			p.follow.clear();
 			std::vector<std::pair<int, ShownPose::Follow>> f;
+			f.reserve(p.bones.size());
 			for (auto& [node, b] : p.bones) {
-				if (!node->parent || !a.drawnWorld.contains(node)) {
+				if (!node->parent || !a.drawnWorld.contains(node) || isCoreRigBone(node)) {
 					continue;
 				}
-				int             depth = 0;
-				RE::NiAVObject* anchor{};
+				int              depth = 0;
+				RE::NiAVObject*  anchor{};
 				ShownPose::Bone* anchorBone{};
 				for (auto* up = node->parent; up; up = up->parent, ++depth) {
 					if (!anchor) {
@@ -204,38 +324,11 @@ namespace delirium
 				}
 			}
 			std::ranges::sort(f, {}, &std::pair<int, ShownPose::Follow>::first);
+			p.follow.reserve(f.size());
 			for (auto& [d, e] : f) {
 				p.follow.push_back(std::move(e));
 			}
-		}
-		// meshes that still read the live bones (new ones: gear put on, blood decals) move over to the copy
-		std::vector<RE::NiAVObject*> stack{ a_root };
-		while (!stack.empty()) {
-			auto* n = stack.back();
-			stack.pop_back();
-			if (auto* g = n->AsGeometry()) {
-				auto* skin = g->GetGeometryRuntimeData().skinInstance.get();
-				if (skin && skin->skinData && skin->bones && skin->boneWorldTransforms) {
-					bool moved = false;
-					for (std::uint32_t i = 0; i < skin->skinData->bones; ++i) {
-						auto* b = skin->bones[i];
-						if (b && skin->boneWorldTransforms[i] == &b->world && a.drawnWorld.contains(b)) {
-							skin->boneWorldTransforms[i] = &p.bones.try_emplace(b, ShownPose::Bone{ b->world, b->world }).first->second.drawn;
-							moved = true;
-						}
-					}
-					if (moved && std::ranges::find(p.skins, skin, [](const auto& s) { return s.get(); }) == p.skins.end()) {
-						p.skins.emplace_back(skin);
-					}
-				}
-			}
-			if (auto* node = n->AsNode()) {
-				for (auto& c : node->GetChildren()) {
-					if (c) {
-						stack.push_back(c.get());
-					}
-				}
-			}
+			p.lastNodeCount = a.drawnWorld.size();
 		}
 		if (p.skins.empty()) {
 			return;
@@ -245,6 +338,53 @@ namespace delirium
 		}
 		if (!g_atPresent) {
 			Publish(p);  // Present not hooked: drawn as soon as it is done
+		}
+	}
+
+	void Engine::ShiftShown(Active& a, const RE::NiTransform& a_topWorld, bool a_useCom)
+	{
+		auto&            p = a.shown;
+		std::scoped_lock l(g_showLock);
+		if (p.bones.empty() || !p.haveTopWorld || p.topWorld.scale <= 1e-4f) {
+			return;
+		}
+		auto isFiniteXform = [](const RE::NiTransform& x) {
+			return std::isfinite(x.translate.x + x.translate.y + x.translate.z + x.scale) &&
+			       std::isfinite(x.rotate.entry[0][0] + x.rotate.entry[1][1] + x.rotate.entry[2][2]);
+		};
+		auto isIdentity = [](const RE::NiTransform& x) {
+			const float tr = x.rotate.entry[0][0] + x.rotate.entry[1][1] + x.rotate.entry[2][2];
+			return x.translate.Length() < 1e-3f && tr > 2.99999f && std::abs(x.scale - 1.0f) < 1e-4f;
+		};
+		if (!isFiniteXform(a_topWorld)) {
+			return;
+		}
+		const RE::NiTransform deltaTop = a_topWorld * p.topWorld.Invert();
+		if (!isFiniteXform(deltaTop)) {
+			return;
+		}
+		RE::NiTransform deltaCom = deltaTop;
+		if (a_useCom && p.haveComWorld && p.comWorld.scale > 1e-4f && isFiniteXform(a.comWorld)) {
+			const RE::NiTransform dc = a.comWorld * p.comWorld.Invert();
+			if (isFiniteXform(dc)) {
+				deltaCom = dc;
+			}
+		}
+		const bool moved = !isIdentity(deltaTop) || !isIdentity(deltaCom);
+		if (moved) {
+			const bool publishNow = !g_atPresent;
+			for (auto& [node, b] : p.bones) {
+				b.next = (b.belowCom ? deltaCom : deltaTop) * b.next;
+				if (publishNow) {
+					b.drawn = b.next;
+				}
+			}
+		}
+		p.topWorld = a_topWorld;
+		if (a_useCom && p.haveComWorld && isFiniteXform(a.comWorld)) {
+			p.comWorld = a.comWorld;
+		} else if (p.haveComWorld) {
+			p.comWorld = deltaTop * p.comWorld;
 		}
 	}
 
@@ -261,12 +401,14 @@ namespace delirium
 			if (!skin->skinData || !skin->bones || !skin->boneWorldTransforms) {
 				continue;
 			}
+			LockOneSkin(skin.get());
 			for (std::uint32_t i = 0; i < skin->skinData->bones; ++i) {
 				auto* b = skin->bones[i];
 				if (const auto it = b ? p.bones.find(b) : p.bones.end(); it != p.bones.end() && skin->boneWorldTransforms[i] == &it->second.drawn) {
 					skin->boneWorldTransforms[i] = &b->world;
 				}
 			}
+			UnlockOneSkin(skin.get());
 		}
 		// trace: poses drawn, and held back a frame (a skin mid-build at Present)
 		logger::info("shown: {} poses drawn, {} held a frame", p.published, p.held);
@@ -274,7 +416,11 @@ namespace delirium
 		p.follow.clear();
 		Retire(std::move(p.bones));
 		p.bones.clear();
+		p.lastNodeCount = 0;
+		p.scanTick = 0;
 		p.published = p.held = 0;
 		p.heldLast = false;
+		p.haveComWorld = p.haveTopWorld = false;
+		p.writing.store(false, std::memory_order_release);
 	}
 }

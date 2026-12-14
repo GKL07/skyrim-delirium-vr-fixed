@@ -59,8 +59,8 @@ namespace delirium
 				const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
 				return l > m ? Scl(v, m / l) : v;
 			};
-			// the cap only guards against garbage
-			V3 linC = cap(lin, 200.0f), wC = cap(w, 400.0f);
+			// reasonable cap: prevents Havok spikes and false blow-up aborts on hard knockbacks
+			V3 linC = cap(lin, 50.0f), wC = cap(w, 80.0f);
 			auto finite = [](const V3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
 			if (!finite(linC) || !finite(wC) || !finite(pt) || !std::isfinite(qt.w)) {
 				// never hand a NaN to havok: the whole ragdoll (and the cloth, hair and gear hanging on it) breaks
@@ -72,7 +72,7 @@ namespace delirium
 				linC = {};
 				wC = {};
 			}
-			fastest = std::max(fastest, std::sqrt(lin.x * lin.x + lin.y * lin.y + lin.z * lin.z));
+			fastest = std::max(fastest, std::sqrt(linC.x * linC.x + linC.y * linC.y + linC.z * linC.z));
 			auto*       lv = reinterpret_cast<float*>(&b.body->motion.linearVelocity);
 			auto*       av = reinterpret_cast<float*>(&b.body->motion.angularVelocity);
 			lv[0] = linC.x, lv[1] = linC.y, lv[2] = linC.z, lv[3] = 0;

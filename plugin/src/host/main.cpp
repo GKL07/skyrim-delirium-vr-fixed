@@ -296,10 +296,10 @@ namespace
 			if (c && c->busy() && a_driver && a_driver->character && a_driver->character->behaviorGraph) {
 				if (auto* graph = reinterpret_cast<RE::BShkbAnimationGraph*>(a_driver->character->behaviorGraph->userData); graph && graph->holder) {
 					auto* holder = graph->holder;
-					c->driveRagdoll(holder, a_driver, a_dt, false);
+					c->driveRagdoll(holder, a_driver, a_dt, a_output, false);
 					func(a_driver, a_dt, a_context, a_output);
-					// Skyrim's driver may set its own velocities: ours go back on top
-					c->driveRagdoll(holder, a_driver, a_dt, true);
+					// Skyrim's driver may set its own velocities: ours go back on top (skipped when PLANCK drives upright pose)
+					c->driveRagdoll(holder, a_driver, a_dt, a_output, true);
 					return;
 				}
 			}
@@ -640,6 +640,14 @@ namespace
 				{
 					void* (*getApiFunction)(unsigned int) = nullptr;
 				};
+				struct IHiggsHost001
+				{
+					using GrabDropCb = void (*)(bool, RE::TESObjectREFR*);
+					virtual unsigned int GetBuildNumber() = 0;
+					virtual void         AddPulledCallback(void*) = 0;
+					virtual void         AddGrabbedCallback(GrabDropCb) = 0;
+					virtual void         AddDroppedCallback(GrabDropCb) = 0;
+				};
 				auto fetch = [](std::uint32_t a_type, const char* a_mod) -> void* {
 					GetApi m;
 					SKSE::GetMessagingInterface()->Dispatch(a_type, &m, sizeof(void*), a_mod);
@@ -647,7 +655,20 @@ namespace
 				};
 				core::higgs = fetch(0xF9279A57, "HIGGS");
 				core::planck = fetch(0x92F38745, "PLANCK");
-				logger::info("HIGGS API {}, PLANCK API {}", core::higgs ? "found" : "not found", core::planck ? "found" : "not found");
+				if (core::higgs) {
+					auto* h = static_cast<IHiggsHost001*>(core::higgs);
+					h->AddGrabbedCallback([](bool a_isLeft, RE::TESObjectREFR* a_refr) {
+						if (core::Use c; c && c->onHiggsGrab) {
+							c->onHiggsGrab(a_isLeft, a_refr);
+						}
+					});
+					h->AddDroppedCallback([](bool a_isLeft, RE::TESObjectREFR* a_refr) {
+						if (core::Use c; c && c->onHiggsDrop) {
+							c->onHiggsDrop(a_isLeft, a_refr);
+						}
+					});
+				}
+				logger::info("HIGGS API {}, PLANCK API {}", core::higgs ? "found (grab/drop callbacks registered)" : "not found", core::planck ? "found" : "not found");
 				if (core::Use c; c) {
 					c->vrMods(core::higgs, core::planck);
 				}
