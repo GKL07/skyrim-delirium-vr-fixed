@@ -372,12 +372,8 @@ namespace delirium
 		}
 		const bool moved = !isIdentity(deltaTop) || !isIdentity(deltaCom);
 		if (moved) {
-			const bool publishNow = !g_atPresent;
 			for (auto& [node, b] : p.bones) {
 				b.next = (b.belowCom ? deltaCom : deltaTop) * b.next;
-				if (publishNow) {
-					b.drawn = b.next;
-				}
 			}
 		}
 		p.topWorld = a_topWorld;

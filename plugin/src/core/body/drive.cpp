@@ -457,44 +457,56 @@ namespace delirium
 		}
 		const int numPoses = poseHdr.numData;
 		const int numParents = static_cast<int>(animSkel->parentIndices.size());
-		const int numBoneNodes = static_cast<int>(graph->boneNodes.size());
-		if (numPoses <= 0 || numPoses > numParents || numBoneNodes <= 0) {
-			return fail("bad numPoses/parents/boneNodes", numPoses, numParents, numBoneNodes);
+		const int numSkelBones = static_cast<int>(animSkel->bones.size());
+		if (numPoses <= 0 || numPoses > numParents || numPoses > numSkelBones) {
+			return fail("bad numPoses/parents/skelBones", numPoses, numParents, numSkelBones);
 		}
-		const int scanCount = std::min(numPoses, numBoneNodes);
-		// Cache bone indices for this animation graph (1-to-1 with graph->boneNodes)
-		if (a.vrBoneGraph != graph) {
-			a.vrBoneGraph = graph;
+		// Cache bone indices directly from animSkel->bones (exact 1-to-1 index mapping with TRACK_POSE & poseLocal).
+		if (a.vrBoneGraph != animSkel) {
+			a.vrBoneGraph = animSkel;
 			a.vrComIdx = -1;
 			a.vrRefIdx.fill(-1);
-			for (int k = 0; k < scanCount; ++k) {
-				auto* n = graph->boneNodes[static_cast<std::uint32_t>(k)].node;
-				if (!n) {
+			for (int k = 0; k < numPoses; ++k) {
+				const char* nm = animSkel->bones[k].name.c_str();
+				if (!nm || !nm[0]) {
 					continue;
 				}
-				if (n == a.com) {
+				if (a.vrComIdx < 0 && SameBone("NPC COM [COM ]", nm, a.looseBones)) {
 					a.vrComIdx = k;
 				}
 				for (std::size_t i = 0; i < 21; ++i) {
-					if (n == a.ref[i]) {
+					if (a.vrRefIdx[i] < 0 && SameBone(rig_[i].ref, nm, a.looseBones)) {
 						a.vrRefIdx[i] = k;
 					}
 				}
 			}
 		}
 		if (a.vrComIdx < 0 || a.vrRefIdx[0] < 0) {
-			return fail("missing COM or pelvis index", a.vrComIdx, a.vrRefIdx[0], scanCount);
+			return fail("missing COM or pelvis index in hkaSkeleton", a.vrComIdx, a.vrRefIdx[0], numPoses);
 		}
 
-		const float hkScale = RE::bhkWorld::GetWorldScale();
-		const float invHkScale = RE::bhkWorld::GetWorldScaleInverse();
-		auto fromHkQs = [invHkScale](const RE::hkQsTransform& t) -> RE::NiTransform {
+		auto* basePtr = reinterpret_cast<char*>(tracks);
+		auto* wfmPtr = reinterpret_cast<RE::hkQsTransform*>(basePtr + wfmHdr.dataOffset);
+		auto* posePtr = reinterpret_cast<RE::hkQsTransform*>(basePtr + poseHdr.dataOffset);
+		auto* ch = a_driver->character;
+
+		// Self-verify whether hkbGeneratorOutput translations are in Skyrim game units (PLANCK's
+		// CopyAndApplyScaleToPose(true, ...) converts them to Havok meters downstream) or Havok meters.
+		const float        hkScale = RE::bhkWorld::GetWorldScale();
+		const float        invHkScale = RE::bhkWorld::GetWorldScaleInverse();
+		const auto&        rawWfmTr = wfmPtr->translation.quad.m128_f32;
+		const RE::NiPoint3 rawWfmPt{ rawWfmTr[0], rawWfmTr[1], rawWfmTr[2] };
+		const RE::NiPoint3 actPos = a_actor->GetPosition();
+		const bool         inGameUnits = (rawWfmPt - actPos).Length() <= (rawWfmPt * invHkScale - actPos).Length();
+		const float        toUnits = inGameUnits ? 1.0f : invHkScale;
+		const float        fromUnits = inGameUnits ? 1.0f : hkScale;
+
+		auto fromHkQs = [toUnits](const RE::hkQsTransform& t) -> RE::NiTransform {
 			RE::NiTransform out;
 			const auto&     tr = t.translation.quad.m128_f32;
 			const auto&     rq = t.rotation.vec.quad.m128_f32;
 			const auto&     sc = t.scale.quad.m128_f32;
-			// hkbGeneratorOutput TRACK_WORLD_FROM_MODEL and TRACK_POSE translations are in Havok meters
-			out.translate = { tr[0] * invHkScale, tr[1] * invHkScale, tr[2] * invHkScale };
+			out.translate = { tr[0] * toUnits, tr[1] * toUnits, tr[2] * toUnits };
 			Q           q{ rq[0], rq[1], rq[2], rq[3] };
 			const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
 			if (n > 1e-6f) {
@@ -506,9 +518,9 @@ namespace delirium
 			out.scale = (std::isfinite(sc[0]) && sc[0] > 1e-4f) ? sc[0] : 1.0f;
 			return out;
 		};
-		auto toHkQs = [hkScale](const RE::NiTransform& x) -> RE::hkQsTransform {
+		auto toHkQs = [fromUnits](const RE::NiTransform& x) -> RE::hkQsTransform {
 			RE::hkQsTransform out;
-			out.translation = RE::hkVector4(x.translate.x * hkScale, x.translate.y * hkScale, x.translate.z * hkScale, 0.0f);
+			out.translation = RE::hkVector4(x.translate.x * fromUnits, x.translate.y * fromUnits, x.translate.z * fromUnits, 0.0f);
 			const Q q = FromMat(x.rotate);
 			out.rotation.vec = RE::hkVector4(q.x, q.y, q.z, q.w);
 			const float s = (std::isfinite(x.scale) && x.scale > 1e-4f) ? x.scale : 1.0f;
@@ -516,17 +528,13 @@ namespace delirium
 			return out;
 		};
 
-		auto* basePtr = reinterpret_cast<char*>(tracks);
-		auto* wfmPtr = reinterpret_cast<RE::hkQsTransform*>(basePtr + wfmHdr.dataOffset);
-		auto* posePtr = reinterpret_cast<RE::hkQsTransform*>(basePtr + poseHdr.dataOffset);
-		auto* ch = a_driver->character;
 		// PLANCK's copyFootIkToPoseTrack overwrites TRACK_POSE from character->poseLocal when foot IK is on:
 		// read from poseLocal when that path will run, and write our pose to both tracks.
-		const bool              hasCharPose = ch->poseLocal && ch->numPoseLocal >= numPoses;
-		const bool              useCharPose = hasCharPose && graph->doFootIK && ch->footIkDriver;
+		const bool               hasCharPose = ch->poseLocal && ch->numPoseLocal >= numPoses;
+		const bool               useCharPose = hasCharPose && graph->doFootIK && ch->footIkDriver;
 		const RE::hkQsTransform* srcPose = useCharPose ? ch->poseLocal : posePtr;
 
-		const RE::NiTransform       wfmT = fromHkQs(*wfmPtr);
+		const RE::NiTransform        wfmT = fromHkQs(*wfmPtr);
 		std::vector<RE::NiTransform> local(static_cast<std::size_t>(numPoses));
 		std::vector<RE::NiTransform> world(static_cast<std::size_t>(numPoses));
 		const auto&                  parents = animSkel->parentIndices;
@@ -570,14 +578,14 @@ namespace delirium
 			float p[3]{}, q[4]{};
 			dl.nm_agent_get_part_transform(a.agent, 0, p, q);
 			if (!std::isfinite(p[0] + p[1] + p[2] + q[0] + q[1] + q[2] + q[3])) {
-				return false;
+				return fail("NaN pelvis transform");
 			}
 			const V3              j = Add({ p[0], p[1], p[2] }, Rot({ q[0], q[1], q[2], q[3] }, a.anchor[0]));
 			const RE::NiPoint3    want = a.origin + RE::NiPoint3(j.x, j.y, j.z) / kUnit;
 			const int             comParent = parents[a.vrComIdx];
 			const RE::NiTransform pw = (comParent >= 0 && comParent < numPoses) ? world[static_cast<std::size_t>(comParent)] : wfmT;
 			if (pw.scale <= 1e-4f || !std::isfinite(pw.translate.x + pw.translate.y + pw.translate.z)) {
-				return false;
+				return fail("bad COM parent world");
 			}
 			const RE::NiPoint3 d = (want - world[static_cast<std::size_t>(a.vrRefIdx[0])].translate) * a.blend;
 			local[static_cast<std::size_t>(a.vrComIdx)].translate += (pw.rotate.Transpose() * d) / pw.scale;
@@ -644,7 +652,9 @@ namespace delirium
 		a.vrPlanckAge = a.age;
 		if (!a.vrLoggedPlanck) {
 			a.vrLoggedPlanck = true;
-			logger::info("{:08X}: upright pose handed to PLANCK active ragdoll (full VR hand collision, HIGGS grab, and hitbox sync)", a_actor->GetFormID());
+			logger::info("{:08X}: upright pose handed to PLANCK active ragdoll (units {}, comIdx {}, pelvIdx {}, wfm {:.1f} {:.1f} {:.1f}, actor {:.1f} {:.1f} {:.1f})",
+				a_actor->GetFormID(), inGameUnits ? "game" : "havok-m", a.vrComIdx, a.vrRefIdx[0],
+				rawWfmPt.x, rawWfmPt.y, rawWfmPt.z, actPos.x, actPos.y, actPos.z);
 		}
 		return true;
 	}
