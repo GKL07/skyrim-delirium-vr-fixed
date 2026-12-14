@@ -342,7 +342,11 @@ namespace delirium
 	void Engine::Release(std::size_t a_i, const char* a_why)
 	{
 		auto& a = active_[a_i];
-		logger::info("released ({}) after {:.1} s", a_why, a->age);
+		if (a->vrLoggedPlanck) {
+			logger::info("released ({}) after {:.1} s (PLANCK drives: {}, vrPlanckDriven: {})", a_why, a->age, a->drives, a->vrPlanckDriven);
+		} else {
+			logger::info("released ({}) after {:.1} s", a_why, a->age);
+		}
 		Unshow(*a);  // her meshes read her bones again (body/show.cpp)
 		FreeCombat(*a);
 		Unpin(*a, "let go");

@@ -730,6 +730,11 @@ namespace delirium
 					return;
 				}
 			} else {
+				if (a.vrPlanckDriven && !a.knockQueued && !a.ragdolled && !a.vrLoggedPlanckFail) {
+					a.vrLoggedPlanckFail = true;
+					logger::warn("{:08X}: PLANCK active ragdoll left Havok world while upright at age {:.2f} s (inRagdoll {})",
+						a_actor->GetFormID(), a.age, a_actor->IsInRagdollState());
+				}
 				a.vrPlanckDriven = false;
 			}
 			if (!a.sky.linked || !a_driver->ragdoll) {
@@ -804,7 +809,22 @@ namespace delirium
 		}
 		g_tasks->AddTask([h = a.actor, want]() {
 			if (auto act = h.get(); act && !act->IsInRagdollState()) {
-				act->SetPosition(want, true);
+				if (vrmods::Planck()) {
+					// PLANCK hooks virtual Actor::SetPosition (Character vtable 0xA9) and calls
+					// AddTemporaryIgnoredActor(act, 2.5..5.0 s), stripping the NPC's active ragdoll from Havok
+					// and blocking all VR hand collisions, HIGGS grabs, and PLANCK melee/punch hits.
+					// Move the character controller and base TESObjectREFR position directly instead.
+					if (auto* cc = act->GetCharController()) {
+						RE::hkVector4 curHk;
+						cc->GetPositionImpl(curHk, true);
+						const float   hkScale = RE::bhkWorld::GetWorldScale();
+						RE::hkVector4 wantHk(want.x * hkScale, want.y * hkScale, curHk.quad.m128_f32[2], 0.0f);
+						cc->SetPositionImpl(wantHk, true, false);
+					}
+					act->TESObjectREFR::SetPosition(want);
+				} else {
+					act->SetPosition(want, true);
+				}
 			}
 		});
 	}
