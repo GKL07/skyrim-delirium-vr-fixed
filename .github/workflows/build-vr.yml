@@ -22,7 +22,7 @@ jobs:
 
       - name: Clone CommonLibSSE-NG (v11.0.0)
         run: |
-          git clone --depth 1 --branch v11.0.0 https://github.com/alandtse/CommonLibSSE-NG.git extern/CommonLibSSE-NG
+          git clone --depth 1 --recurse-submodules --shallow-submodules --branch v11.0.0 https://github.com/alandtse/CommonLibSSE-NG.git extern/CommonLibSSE-NG
 
       - name: Clone delirium-physics (skyrim branch)
         run: |
@@ -78,7 +78,7 @@ jobs:
       - name: Build SkyrimDelirium.dll and SkyrimDeliriumCore.dll
         working-directory: plugin
         run: |
-          cmake --build build/vr-Release --target SkyrimDelirium SkyrimDeliriumCore
+          cmake --build build/vr-Release --target SkyrimDelirium SkyrimDeliriumCore -- -k 0
 
       - name: Package MO2-ready zip
         run: |
