@@ -51,10 +51,11 @@ namespace delirium::vrmods
 		auto* p = static_cast<IPlanck001*>(a_planck);
 		g_higgs = h;
 		g_planck = p;
-		if (h) {
-			g_heldHand[0].store(h->GetGrabbedObject(true), std::memory_order_release);
-			g_heldHand[1].store(h->GetGrabbedObject(false), std::memory_order_release);
-		}
+		// Do NOT call h->GetGrabbedObject() here: vrmods::Set runs at kPostPostLoad, before HIGGS
+		// allocates g_leftHand/g_rightHand at kDataLoaded (calling it here dereferences nullptr and
+		// crashes before the main menu).
+		g_heldHand[0].store(nullptr, std::memory_order_release);
+		g_heldHand[1].store(nullptr, std::memory_order_release);
 		logger::info("VR mods: HIGGS {}, PLANCK {}", h ? std::format("build {}", h->GetBuildNumber()) : "not found",
 			p ? std::format("build {}", p->GetBuildNumber()) : "not found");
 	}
