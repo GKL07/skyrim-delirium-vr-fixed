@@ -205,6 +205,7 @@ namespace delirium
 			bool                               writhe{}, writhing{}, relaxed{};  // the dying plan: writhe first or not, gone limp
 			bool                               heldDeath{};  // dying on her feet: her death is held back (OnKill)
 			bool                               pinned{};    // dead on her feet: Skyrim's ragdoll follows Delirium's pose exactly until she is down
+			std::uint32_t                      severed{};   // bit i = NM part i severed/decapitated (DF / NGD / vanilla)
 			float                              pinUntil{};  // age: pinned at most until then ([Deaths] fDyingTime)
 			RE::FormID                         pinId{};     // as registered for DeadOnFeet
 			float                              collapseAt{ -1.0f };  // age: dying on her feet, she stops fighting it and goes down
@@ -390,6 +391,8 @@ namespace delirium
 		void StumbleShot(RE::Actor* a_actor, RE::Actor* a_killer);  // main thread, after the kill: no reaction of her own came, a shot
 		void StartShot(Active& a, RE::Actor* a_actor, RE::Actor* a_killer);  // the killing blow as a wounded shot (no reaction of its own); under lock_
 		void Unpin(Active& a, const char* a_why);  // dead on her feet no more: Delirium follows Skyrim's ragdoll again; under lock_
+		std::uint32_t ScanSevered(const Active& a, RE::Actor* a_actor) const;  // bitmask of severed/decapitated NM parts (0..20)
+		void HandleDismemberment(Active& a, RE::Actor* a_actor);               // unpin/go limp on fatal sever, relax severed arms; under lock_
 		bool Dying(const RE::Actor* a_actor) const;  // her death held back, or dead on her feet: the killing blow plays as dying; under lock_
 		void CheckHeld(RE::Actor* a_actor);                // every animation update: her time up (or down): she dies
 		void KillHeld(const char* a_why);                  // main thread: every held death now

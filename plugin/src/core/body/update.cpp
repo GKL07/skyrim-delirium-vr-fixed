@@ -270,6 +270,7 @@ namespace delirium
 					StartDying(a, { cv[0], cv[1], 0.0f }, held);  // pinned: once she is down (below)
 				}
 			}
+			HandleDismemberment(a, a_actor);
 			const float dt = std::clamp(a_delta, 0.0f, 0.1f);
 			++a.calls;
 			a.dtSum += a_delta;

@@ -242,6 +242,9 @@ namespace delirium
 		const float     h = std::clamp(a_dt, 0.0f, 0.05f) * gain_;
 		std::vector<V3> dw(n), dv(n);
 		for (int p = 1; p < 21; ++p) {
+			if (a.severed & (1u << p)) {
+				continue;
+			}
 			const int c = a.sky.partBody[p], pb = a.sky.partBody[kParent[p]];
 			const float* ac = a.acc.data() + p * 3;
 			if (c < 0 || pb < 0 || c == pb || !std::isfinite(ac[0] + ac[1] + ac[2])) {
@@ -294,6 +297,9 @@ namespace delirium
 			}
 		}
 		for (int p = 0; p < 21; ++p) {
+			if (a.severed & (1u << p)) {
+				continue;
+			}
 			const int    k = a.sky.partBody[p];
 			const float* e = a.ext.data() + p * 3;
 			if (k >= 0 && std::isfinite(e[0] + e[1] + e[2])) {
@@ -307,6 +313,9 @@ namespace delirium
 			}
 		}
 		for (int p = 0; p < 21; ++p) {
+			if (a.severed & (1u << p)) {
+				continue;
+			}
 			const int    k = a.sky.partBody[p];
 			const float* d = a.drv.data() + p * 6;
 			if (k >= 0 && std::isfinite(d[0] + d[1] + d[2])) {
@@ -627,7 +636,7 @@ namespace delirium
 
 		// 2. Write each Delirium part's rotation into its animation bone local transform
 		for (std::size_t i = 0; i < 21; ++i) {
-			if (!rig_[i].write || a.vrRefIdx[i] < 0) {
+			if (!rig_[i].write || a.vrRefIdx[i] < 0 || (a.severed & (1u << i))) {
 				continue;
 			}
 			const int idx = a.vrRefIdx[i];
@@ -674,7 +683,7 @@ namespace delirium
 		};
 		commit(a.vrComIdx);
 		for (std::size_t i = 0; i < 21; ++i) {
-			if (rig_[i].write && a.vrRefIdx[i] >= 0) {
+			if (rig_[i].write && a.vrRefIdx[i] >= 0 && !(a.severed & (1u << i))) {
 				commit(a.vrRefIdx[i]);
 			}
 		}
@@ -762,12 +771,20 @@ namespace delirium
 			// the targets come straight from Delirium's body through Skyrim's own body<->bone mapping: no bone, no root involved
 			for (auto& b : a.sky.bodies) {
 				if (b.mapped) {
+					if ((b.posPart >= 0 && (a.severed & (1u << b.posPart))) || (b.rotPart >= 0 && (a.severed & (1u << b.rotPart)))) {
+						b.hasTarget = false;
+						continue;
+					}
 					BodyTarget(a, b, b.target, b.targetRot);
 					b.hasTarget = true;
 				}
 			}
 			for (auto& b : a.sky.bodies) {
 				if (b.follow >= 0) {
+					if (a.severed & (1u << b.follow)) {
+						b.hasTarget = false;
+						continue;
+					}
 					BodyLink bone;
 					bone.mapped = true;
 					bone.posPart = bone.rotPart = b.follow;
@@ -931,7 +948,7 @@ namespace delirium
 
 		std::array<bool, 21> done{};
 		for (std::size_t i = 0; i < 21; ++i) {
-			if (!rig_[i].write) {
+			if (!rig_[i].write || (a.severed & (1u << i))) {
 				continue;
 			}
 			auto* node = a.ref[i];

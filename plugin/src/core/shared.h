@@ -32,6 +32,10 @@ namespace delirium
 	constexpr int                 kChest = 10;
 	constexpr int                 kHead = 12;
 	constexpr float               kKnockStagger = 1.5f;  // a shout's stagger effect from which Skyrim knocks down (Fus Ro Dah)
+	constexpr std::uint32_t       kFatalSeverMask = 0x1FFFU;  // pelvis, legs (1-6), spine (7-10), neck/head (11-12): cannot stand/writhe
+	constexpr std::uint32_t       kHeadSeverMask = (1u << 11) | (1u << 12);
+	constexpr std::uint32_t       kLeftArmMask = (1u << 13) | (1u << 14) | (1u << 15) | (1u << 16);
+	constexpr std::uint32_t       kRightArmMask = (1u << 17) | (1u << 18) | (1u << 19) | (1u << 20);
 
 	inline std::mt19937                  g_rng{ std::random_device{}() };
 	inline float                         Rand(float a_lo, float a_hi) { return std::uniform_real_distribution<float>(a_lo, a_hi)(g_rng); }

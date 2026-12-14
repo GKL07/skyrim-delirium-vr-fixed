@@ -193,7 +193,8 @@ namespace delirium
 			}
 		}
 
-		std::atomic<bool> g_synced{ false };  // FrameSync ran since the last Present: it published this frame's poses
+		std::atomic<bool> g_synced{ false };        // FrameSync ran since the last Present: it published this frame's poses
+		std::atomic<bool> g_hasFrameSync{ false };  // FrameSync hook is active (publishes poses safely on main thread on VR too)
 	}
 
 	void PublishShown()
@@ -207,6 +208,7 @@ namespace delirium
 
 	void FrameSync()
 	{
+		g_hasFrameSync.store(true, std::memory_order_relaxed);
 		std::scoped_lock l(g_showLock);
 		for (auto* p : g_shown) {
 			PhysicsIn(*p);
@@ -336,8 +338,8 @@ namespace delirium
 		if (std::ranges::find(g_shown, &p) == g_shown.end()) {
 			g_shown.push_back(&p);
 		}
-		if (!g_atPresent) {
-			Publish(p);  // Present not hooked: drawn as soon as it is done
+		if (!g_atPresent && (!g_hasFrameSync.load(std::memory_order_relaxed) || p.published == 0)) {
+			Publish(p);  // fallback before FrameSync / Present: drawn as soon as it is done
 		}
 	}
 
