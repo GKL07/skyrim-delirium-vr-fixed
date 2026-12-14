@@ -293,6 +293,7 @@ namespace delirium
 			const void*                        vrBoneGraph{};
 			int                                vrComIdx{ -1 };
 			std::array<int, 21>                vrRefIdx{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+			std::vector<std::pair<int, RE::hkQsTransform>> vrInjected;
 			std::vector<RE::NiAVObject*>       nodeStack;
 		};
 

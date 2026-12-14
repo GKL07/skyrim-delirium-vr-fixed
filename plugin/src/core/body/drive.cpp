@@ -530,7 +530,24 @@ namespace delirium
 
 		// PLANCK's copyFootIkToPoseTrack overwrites TRACK_POSE from character->poseLocal when foot IK is on:
 		// read from poseLocal when that path will run, and write our pose to both tracks.
-		const bool               hasCharPose = ch->poseLocal && ch->numPoseLocal >= numPoses;
+		const bool hasCharPose = ch->poseLocal && ch->numPoseLocal >= numPoses;
+
+		// DriveToPose runs up to 3 times per animation frame (once per Havok substep). On substeps 2+ of the
+		// same frame (a.vrPlanckAge == a.age), posePtr and ch->poseLocal already hold our overwritten pose from
+		// substep 1 — never read it back into SetZeroPose (which created a feedback loop collapsing upright NPCs
+		// in 0.5 s) and never double-blend. Just re-commit substep 1's cached transforms.
+		if (a.vrPlanckDriven && a.vrPlanckAge == a.age && !a.vrInjected.empty()) {
+			for (const auto& [k, t] : a.vrInjected) {
+				if (k >= 0 && k < numPoses) {
+					posePtr[k] = t;
+					if (hasCharPose) {
+						const_cast<RE::hkQsTransform*>(ch->poseLocal)[k] = t;
+					}
+				}
+			}
+			return true;
+		}
+
 		const bool               useCharPose = hasCharPose && graph->doFootIK && ch->footIkDriver;
 		const RE::hkQsTransform* srcPose = useCharPose ? ch->poseLocal : posePtr;
 
@@ -544,7 +561,7 @@ namespace delirium
 			world[static_cast<std::size_t>(k)] = (p >= 0 && p < k) ? (world[static_cast<std::size_t>(p)] * local[static_cast<std::size_t>(k)]) : (wfmT * local[static_cast<std::size_t>(k)]);
 		}
 
-		// Before overwriting with Delirium's pose, feed Skyrim's genuine raw animation pose into SetZeroPose
+		// Before overwriting with Delirium's pose, feed Skyrim's genuine raw animation pose into SetZeroPose (once per anim frame)
 		if (followAnimation_ && !a.knockQueued) {
 			bool haveAll = true;
 			for (std::size_t i = 0; i < 21; ++i) {
@@ -573,23 +590,35 @@ namespace delirium
 			}
 		}
 
-		// 1. Move NPC COM so the pelvis lands on Delirium's pelvis world position
+		const float w = std::clamp(a.blend * a.limbBlend, 0.0f, 1.0f);
+
+		// 1. Rotate and position NPC COM [COM ] (ragdoll root body 0 in animationToRagdollSkeletonMapper!) so
+		// PLANCK's root body matches Delirium's pelvis orientation and world position (not just translation!).
 		{
 			float p[3]{}, q[4]{};
 			dl.nm_agent_get_part_transform(a.agent, 0, p, q);
 			if (!std::isfinite(p[0] + p[1] + p[2] + q[0] + q[1] + q[2] + q[3])) {
 				return fail("NaN pelvis transform");
 			}
-			const V3              j = Add({ p[0], p[1], p[2] }, Rot({ q[0], q[1], q[2], q[3] }, a.anchor[0]));
-			const RE::NiPoint3    want = a.origin + RE::NiPoint3(j.x, j.y, j.z) / kUnit;
 			const int             comParent = parents[a.vrComIdx];
 			const RE::NiTransform pw = (comParent >= 0 && comParent < numPoses) ? world[static_cast<std::size_t>(comParent)] : wfmT;
 			if (pw.scale <= 1e-4f || !std::isfinite(pw.translate.x + pw.translate.y + pw.translate.z)) {
 				return fail("bad COM parent world");
 			}
+			// Rotate NPC COM first (same formula as WriteBones), then refresh downstream world transforms before
+			// computing the pelvis translation correction so the pelvis lands exactly on Delirium's pelvis.
+			const RE::NiMatrix3 pelvisWant = ToMat(Mul({ q[0], q[1], q[2], q[3] }, rig_[0].offset));
+			const RE::NiMatrix3 comOurs = pw.rotate.Transpose() * (pelvisWant * a.comInPelvis);
+			auto&               comLoc = local[static_cast<std::size_t>(a.vrComIdx)];
+			comLoc.rotate = w >= 1.0f ? comOurs : ToMat(Slerp(FromMat(comLoc.rotate), FromMat(comOurs), w));
+			for (int k = a.vrComIdx; k < numPoses; ++k) {
+				const int par = parents[k];
+				world[static_cast<std::size_t>(k)] = (par >= 0 && par < k) ? (world[static_cast<std::size_t>(par)] * local[static_cast<std::size_t>(k)]) : (wfmT * local[static_cast<std::size_t>(k)]);
+			}
+			const V3           j = Add({ p[0], p[1], p[2] }, Rot({ q[0], q[1], q[2], q[3] }, a.anchor[0]));
+			const RE::NiPoint3 want = a.origin + RE::NiPoint3(j.x, j.y, j.z) / kUnit;
 			const RE::NiPoint3 d = (want - world[static_cast<std::size_t>(a.vrRefIdx[0])].translate) * a.blend;
-			local[static_cast<std::size_t>(a.vrComIdx)].translate += (pw.rotate.Transpose() * d) / pw.scale;
-			// Refresh world transforms from comIdx onward (topologically sorted)
+			comLoc.translate += (pw.rotate.Transpose() * d) / pw.scale;
 			for (int k = a.vrComIdx; k < numPoses; ++k) {
 				const int par = parents[k];
 				world[static_cast<std::size_t>(k)] = (par >= 0 && par < k) ? (world[static_cast<std::size_t>(par)] * local[static_cast<std::size_t>(k)]) : (wfmT * local[static_cast<std::size_t>(k)]);
@@ -597,7 +626,6 @@ namespace delirium
 		}
 
 		// 2. Write each Delirium part's rotation into its animation bone local transform
-		const float w = std::clamp(a.blend * a.limbBlend, 0.0f, 1.0f);
 		for (std::size_t i = 0; i < 21; ++i) {
 			if (!rig_[i].write || a.vrRefIdx[i] < 0) {
 				continue;
@@ -630,7 +658,9 @@ namespace delirium
 			world[static_cast<std::size_t>(idx)] = (par >= 0 && par < numPoses) ? (world[static_cast<std::size_t>(par)] * loc) : (wfmT * loc);
 		}
 
-		// 3. Commit modified transforms back to both TRACK_POSE and character->poseLocal
+		// 3. Commit modified transforms back to both TRACK_POSE and character->poseLocal, and cache for substeps 2+
+		a.vrInjected.clear();
+		a.vrInjected.reserve(22);
 		auto commit = [&](int k) {
 			if (k < 0 || k >= numPoses) {
 				return;
@@ -640,6 +670,7 @@ namespace delirium
 			if (hasCharPose) {
 				const_cast<RE::hkQsTransform*>(ch->poseLocal)[k] = t;
 			}
+			a.vrInjected.emplace_back(k, t);
 		};
 		commit(a.vrComIdx);
 		for (std::size_t i = 0; i < 21; ++i) {
