@@ -289,6 +289,7 @@ namespace delirium
 			bool                               vrPlanckDriven{};
 			float                              vrPlanckAge{ -10.0f };
 			bool                               vrLoggedPlanck{};
+			bool                               vrLoggedPlanckFail{};
 			const void*                        vrBoneGraph{};
 			int                                vrComIdx{ -1 };
 			std::array<int, 21>                vrRefIdx{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };

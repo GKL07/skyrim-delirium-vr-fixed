@@ -829,10 +829,10 @@ namespace delirium
 				return;
 			}
 			// Upright NPC driven through PLANCK's active ragdoll (InjectPlanckPose ran in DriveToPose):
-			// Skyrim's postPhysics pose copy just wrote the simulated Havok ragdoll pose (Delirium's pose + live VR
-			// hand/weapon collisions) straight into the skeleton. Keep ShownPose off so visual mesh, hitboxes, rigid
-			// weapons, hair, and FSMP robes stay 100% locked together.
-			if (a_postPhysics && a.vrPlanckDriven && !a.knockQueued && !a.ragdolled && (a.age - a.vrPlanckAge) < 0.15f) {
+			// PLANCK's postPhysics pose copy writes the simulated Havok ragdoll pose (Delirium's pose + live VR
+			// hand/weapon collisions) straight into the skeleton. Keep ShownPose off on both pre- and post-physics
+			// pose copies so visual mesh, hitboxes, rigid weapons, hair, and FSMP robes stay 100% locked together.
+			if (a.vrPlanckDriven && !a.knockQueued && !a.ragdolled && (a.age - a.vrPlanckAge) < 0.15f) {
 				Unshow(a);
 				return;
 			}

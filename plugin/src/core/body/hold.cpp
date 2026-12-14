@@ -63,6 +63,9 @@ namespace delirium
 		}
 		st->actorState2.staggered = 1;
 		mh->unk2DC = std::max(mh->unk2DC, 0.5f);  // Skyrim counts it down and clears the flag at 0: kept topped up
+		if (st->GetAttackState() != RE::ATTACK_STATE_ENUM::kNone) {
+			a_actor->NotifyAnimationGraph("attackStop");
+		}
 	}
 
 	void Engine::FreeCombat(Active& a)

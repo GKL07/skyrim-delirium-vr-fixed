@@ -426,41 +426,48 @@ namespace delirium
 
 	bool Engine::InjectPlanckPose(Active& a, RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, RE::hkbGeneratorOutput* a_output)
 	{
-		if (!a_output || !a_output->tracks || !a_driver || !a_driver->character || !a_driver->character->setup || !a_driver->character->behaviorGraph) {
+		auto fail = [&](const char* a_why, int a_v1 = 0, int a_v2 = 0, int a_v3 = 0) -> bool {
+			if (!a.vrLoggedPlanckFail) {
+				a.vrLoggedPlanckFail = true;
+				logger::warn("{:08X}: InjectPlanckPose skipped ({}: {}, {}, {})", a_actor->GetFormID(), a_why, a_v1, a_v2, a_v3);
+			}
 			return false;
+		};
+		if (!a_output || !a_output->tracks || !a_driver || !a_driver->character || !a_driver->character->setup || !a_driver->character->behaviorGraph) {
+			return fail("null output/driver/character/setup/graph");
 		}
 		auto* graph = reinterpret_cast<RE::BShkbAnimationGraph*>(a_driver->character->behaviorGraph->userData);
 		if (!graph || graph->holder != a_actor) {
-			return false;
+			return fail("graph holder mismatch");
 		}
 		const auto* animSkel = a_driver->character->setup->animationSkeleton.get();
 		if (!animSkel) {
-			return false;
+			return fail("null animationSkeleton");
 		}
 		auto* tracks = a_output->tracks;
 		if (tracks->masterHeader.numTracks <= static_cast<std::int32_t>(RE::hkbGeneratorOutput::StandardTracks::kPose)) {
-			return false;
+			return fail("too few tracks", tracks->masterHeader.numTracks);
 		}
 		auto& wfmHdr = tracks->trackHeaders[static_cast<std::size_t>(RE::hkbGeneratorOutput::StandardTracks::kWorldFromModel)];
 		auto& poseHdr = tracks->trackHeaders[static_cast<std::size_t>(RE::hkbGeneratorOutput::StandardTracks::kPose)];
-		if (wfmHdr.onFraction <= 0.0f || poseHdr.onFraction <= 0.0f) {
-			return false;
-		}
-		if (wfmHdr.elementSizeBytes != static_cast<std::int16_t>(sizeof(RE::hkQsTransform)) ||
-			poseHdr.elementSizeBytes != static_cast<std::int16_t>(sizeof(RE::hkQsTransform))) {
-			return false;
+		// Note: Havok only sets elementSizeBytes for TRACK_TYPE_BINARY tracks, NOT for kQsTransform tracks
+		// (kWorldFromModel / kPose). Match PLANCK's own checks: onFraction > 0 and valid dataOffset / numData.
+		if (wfmHdr.onFraction <= 0.0f || poseHdr.onFraction <= 0.0f || wfmHdr.dataOffset <= 0 || poseHdr.dataOffset <= 0) {
+			return fail("track inactive or zero offset", static_cast<int>(wfmHdr.onFraction * 100.0f), static_cast<int>(poseHdr.onFraction * 100.0f), poseHdr.dataOffset);
 		}
 		const int numPoses = poseHdr.numData;
-		if (numPoses <= 0 || static_cast<std::uint32_t>(numPoses) > graph->boneNodes.size() ||
-			numPoses > static_cast<int>(animSkel->parentIndices.size())) {
-			return false;
+		const int numParents = static_cast<int>(animSkel->parentIndices.size());
+		const int numBoneNodes = static_cast<int>(graph->boneNodes.size());
+		if (numPoses <= 0 || numPoses > numParents || numBoneNodes <= 0) {
+			return fail("bad numPoses/parents/boneNodes", numPoses, numParents, numBoneNodes);
 		}
+		const int scanCount = std::min(numPoses, numBoneNodes);
 		// Cache bone indices for this animation graph (1-to-1 with graph->boneNodes)
 		if (a.vrBoneGraph != graph) {
 			a.vrBoneGraph = graph;
 			a.vrComIdx = -1;
 			a.vrRefIdx.fill(-1);
-			for (int k = 0; k < numPoses; ++k) {
+			for (int k = 0; k < scanCount; ++k) {
 				auto* n = graph->boneNodes[static_cast<std::uint32_t>(k)].node;
 				if (!n) {
 					continue;
@@ -476,7 +483,7 @@ namespace delirium
 			}
 		}
 		if (a.vrComIdx < 0 || a.vrRefIdx[0] < 0) {
-			return false;
+			return fail("missing COM or pelvis index", a.vrComIdx, a.vrRefIdx[0], scanCount);
 		}
 
 		const float hkScale = RE::bhkWorld::GetWorldScale();
