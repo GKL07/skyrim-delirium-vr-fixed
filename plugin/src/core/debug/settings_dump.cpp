@@ -56,6 +56,13 @@ namespace delirium
 		f("Fatigue.fMaxLimbWeakness", fatigueMaxWeakness_);
 		f("Fatigue.fTraumaDecayRate", fatigueDecayRate_);
 		f("Fatigue.fDyingDecayTime", fatigueDyingTime_);
+		f("Fatigue.fBalanceYield", balanceYield_);
+		b("Environment.bEnable", environment_);
+		f("Environment.fMinGroundHold", minGroundHold_);
+		f("Environment.fPerchedHoldMax", perchedHoldMax_);
+		f("Environment.fPerchedSoftness", perchedSoftness_);
+		b("GetUp.bEnable", getUpBlend_);
+		f("GetUp.fBlendTime", getUpBlendTime_);
 		b("Creatures.bDraugr", draugr_);
 		b("Creatures.bSkeletons", skeletons_);
 		b("Creatures.bFalmer", falmer_);

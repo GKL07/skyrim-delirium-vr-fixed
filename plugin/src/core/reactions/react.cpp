@@ -272,6 +272,9 @@ namespace delirium
 			a.preRecovering = false;
 			a.preRecover = 0.0f;
 		}
+		a.env.wall = false;
+		a.env.teeter = false;
+		a.env.stairs = false;
 		AddLimbTrauma(a_actor, part, b.damage, push);
 		Reacting(a);
 		logger::info("{:08X}: {} in the {}{}: {}{}, push {:.0f} N s (wanted {:.0f}; {}) along {:.2f} {:.2f} {:.2f}{}{}", a_actor->GetFormID(), b.what,

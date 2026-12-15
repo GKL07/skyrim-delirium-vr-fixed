@@ -100,20 +100,25 @@ jobs:
           Copy-Item "plugin/data/Presets/*.ini" $presetsDir -Force
 
           New-Item -ItemType Directory -Force -Path "dist/out" | Out-Null
-          $zipPath = Join-Path $PWD "dist/out/Delirium-VR-Fixed-MO2.zip"
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $zipName = "Delirium-VR-Fixed-MO2.zip"
+          } else {
+            $zipName = "Delirium-VR-Fixed-Beta3-MO2.zip"
+          }
+          $zipPath = Join-Path $PWD "dist/out/$zipName"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
           Get-Item $zipPath | Select-Object Name, Length
 
       - name: Upload MO2 zip artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Delirium-VR-Fixed-MO2
-          path: dist/out/Delirium-VR-Fixed-MO2.zip
+          name: Delirium-VR-Fixed-Beta3-MO2
+          path: dist/out/*.zip
           retention-days: 30
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/out/Delirium-VR-Fixed-MO2.zip
+          files: dist/out/*.zip
           generate_release_notes: true

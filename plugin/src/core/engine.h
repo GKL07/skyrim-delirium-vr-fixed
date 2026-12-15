@@ -4,6 +4,7 @@
 #include "delirium_physics.h"
 #include "vec.h"
 #include "body/skyrim_body.h"
+#include "reactions/env.h"
 
 #include <SimpleIni.h>
 
@@ -146,6 +147,8 @@ namespace delirium
 		// her killing blow (Character::KillImpl, before Skyrim's): true holds the death back, at 1 health, for up to
 		// [Deaths] fDyingTime s: she dies on her feet in Delirium (wounded shot, stagger, collapse), then really dies
 		bool OnKill(RE::Actor* a_actor, RE::Actor* a_attacker, float a_damage, bool a_sendEvent, bool a_ragdollInstant);
+		[[nodiscard]] bool  GetUpBlendEnabled() const { return getUpBlend_; }
+		[[nodiscard]] float GetUpBlendTime() const { return getUpBlendTime_; }
 
 	private:
 		struct Active
@@ -310,6 +313,8 @@ namespace delirium
 			float                              dyingStartStrength{ 1.0f };
 			float                              dyingElapsed{};
 			bool                               dyingDecayInit{};
+			// Environment-aware reactions (walls, railings/stalls, drop-offs, stairs, water, perched clutter)
+			EnvState                           env;
 			std::vector<RE::NiAVObject*>       nodeStack;
 		};
 
@@ -447,7 +452,9 @@ namespace delirium
 		void  SetIncomingPose(Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot);
 		void  UpdateHybridBlend(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt);
 		void  AddLimbTrauma(RE::Actor* a_actor, int a_part, float a_damage, float a_push);
-		void  UpdateFatigue(Active& a, RE::Actor* a_actor, float a_dt);
+		void  UpdateFatigue(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt);
+		void  StepEnv(Active& a, RE::Actor* a_actor, float a_dt);
+		void  StopEnv(Active& a, bool a_keepWater = false);
 		void WriteBones(Active& a_act);
 		// body/show.cpp: her meshes read the finished pose (Active::shown), not the bones while they are written
 		void Show(Active& a, RE::NiAVObject* a_root);
@@ -529,6 +536,15 @@ namespace delirium
 		float         fatigueMaxWeakness_{ 0.80f }; // [Fatigue] fMaxLimbWeakness: max per-limb strength loss (0.80 -> down to 20% strength)
 		float         fatigueDecayRate_{ 0.04f };   // [Fatigue] fTraumaDecayRate: limb trauma recovery per second while alive
 		float         fatigueDyingTime_{ 2.2f };    // [Fatigue] fDyingDecayTime: seconds for dying NPCs to gradually lose strength 100% -> 8%
+		float         balanceYield_{ 0.55f };       // [Fatigue] fBalanceYield: gradual pre-fall knee/hip softening as torso tilts past balance
+		// [Environment] walls, low railings/stalls/boxes, drop-offs, stairs, water, and clutter slide-off
+		bool          environment_{ true };         // [Environment] bEnable
+		float         minGroundHold_{ 0.75f };      // [Environment] fMinGroundHold: min seconds held after falling before Skyrim gets her up
+		float         perchedHoldMax_{ 2.0f };      // [Environment] fPerchedHoldMax: extra hold seconds while draped on steep/elevated clutter
+		float         perchedSoftness_{ 0.30f };    // [Environment] fPerchedSoftness: muscle strength multiplier while draped on clutter to slide off
+		// [GetUp] seamless Havok-native ragdoll-to-getup blend & Frame-0 lying heading preservation
+		bool          getUpBlend_{ true };          // [GetUp] bEnable
+		float         getUpBlendTime_{ 0.55f };     // [GetUp] fBlendTime: C2-quintic blend duration from exact ragdoll pose into get-up animation
 		struct LimbTrauma
 		{
 			std::array<float, 5>                  zone{};  // 0: L leg, 1: R leg, 2: L arm, 3: R arm, 4: torso/neck

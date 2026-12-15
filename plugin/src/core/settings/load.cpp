@@ -183,8 +183,10 @@ namespace delirium
 			gain_, muscleDamp_, passiveDamp_, restitution_, limitScale_, damp_, friction_, matchMass_);
 		logger::info("hybrid blending: {}, start on melee {} (min {:.0f}, interrupt {:.0f} N s), light {:.2f}, medium {:.2f}, full physics above {:.0f} N s, hit-zone drop {:.2f}, stiffness {:.1f}, pre-recovery {}",
 			hybridBlend_, hybridMeleeStart_, hybridMinPush_, hybridInterruptPush_, hybridLightWeight_, hybridMedWeight_, hybridFullPhysPush_, hybridHitDrop_, hybridStiff_, preRecovery_);
-		logger::info("fatigue: {}, min HP strength {:.2f}, stamina weight {:.2f}, limb trauma x{:.1f} (max {:.0f}%, decay {:.2f}/s), dying decay {:.1f} s",
-			fatigueEnable_, fatigueMinHealth_, fatigueStaminaWeight_, fatigueTraumaScale_, fatigueMaxWeakness_ * 100.0f, fatigueDecayRate_, fatigueDyingTime_);
+		logger::info("fatigue: {}, min HP strength {:.2f}, stamina weight {:.2f}, limb trauma x{:.1f} (max {:.0f}%, decay {:.2f}/s), dying decay {:.1f} s, pre-fall balance yield {:.2f}",
+			fatigueEnable_, fatigueMinHealth_, fatigueStaminaWeight_, fatigueTraumaScale_, fatigueMaxWeakness_ * 100.0f, fatigueDecayRate_, fatigueDyingTime_, balanceYield_);
+		logger::info("environment: {}, min ground hold {:.2f} s, perched clutter slide-off up to {:.1f} s (softness {:.2f}); seamless get-up: {} ({:.2f} s)",
+			environment_, minGroundHold_, perchedHoldMax_, perchedSoftness_, getUpBlend_, getUpBlendTime_);
 		logger::info("[Spells] start chance: missiles {:.0f}-{:.0f} %, channels {:.0f}-{:.0f} % a second (full health - near death)", spellChance_[0] * 100.0f,
 			spellChance_[1] * 100.0f, channelChance_[0] * 100.0f, channelChance_[1] * 100.0f);
 		logger::info("oomph: from x{:.2f} to x{:.2f} damage scale; twist x(1 + {:.1f}), push x(1 + {:.1f})", oomphFrom_, oomphTo_, oomphSpin_, oomphPush_);

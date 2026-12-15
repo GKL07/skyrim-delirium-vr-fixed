@@ -646,6 +646,7 @@ namespace delirium
 				a.knockQueued = true;
 				a.vrPlanckDriven = false;
 				FreeCombat(a);  // her flag off before Skyrim's knock reads it
+				StopEnv(a, true);
 				if (a.writheFor > 0.0f && !a.death) {
 					a.writheAt = a.age + (a.flying > 0 ? 0.3f : 0.7f);
 				}
@@ -712,15 +713,22 @@ namespace delirium
 				a.maxSpeed = 0;
 				a.maxRootLag = 0;
 			}
-			// Damage- and stamina-scaled per-limb fatigue + gradual dying strength decay
-			UpdateFatigue(a, a_actor, dt);
+			// Environment-aware reactions (walls, low railings/stalls/boxes, ledges, stairs, water, perched clutter)
+			StepEnv(a, a_actor, dt);
+			// Damage- and stamina-scaled per-limb fatigue + gradual pre-fall balance yielding + clutter softening
+			UpdateFatigue(a, a_actor, balancing, fallen, ke, dt);
 			// Animation-driven hybrid blending (per-joint activePose weights on bumps/light-medium hits + physical pre-recovery)
 			UpdateHybridBlend(a, a_actor, balancing, fallen, ke, dt);
 			// back to Skyrim's animation once it has caught itself and stood still (fallback when pre-recovery is off or arm severed)
 			a.calm = (balancing && !fallen && ke < 2.0f && a.sincePush > 1.0f && !a.knockQueued && a.burnUntil < 0.0f && a.shockUntil < 0.0f && a.chillUntil < 0.0f && a.reelUntil < 0.0f) ? a.calm + dt : 0.0f;
-			// lying still in Skyrim's ragdoll: let go, Skyrim gets up from this pose on its own
-			// (a corpse is held for good: it keeps moving in Delirium until it is really still, so the hold doesn't freeze a slide)
-			a.settled = (a.ragdolled && ke < (a.death ? 0.05f : 1.0f) && (!a.death || a.relaxed) && a.writheAt < 0.0f && a.writheUntil < 0.0f) ? a.settled + dt : 0.0f;
+			// lying still in Skyrim's ragdoll: let go, Skyrim gets up from this pose on its own.
+			// Hold living falls for at least minGroundHold_ (and while draped on steep/elevated clutter) so
+			// Delirium doesn't drop them 0.5 s after falling onto a box before they slide off and settle naturally.
+			const bool minHeld = a.death || (a.age - a.ragdollAge >= minGroundHold_);
+			const bool settleReady = a.ragdolled && minHeld && !a.env.perched && !a.env.stairs &&
+			                         ke < (a.death ? 0.05f : 0.85f) && (!a.death || a.relaxed) &&
+			                         a.writheAt < 0.0f && a.writheUntil < 0.0f;
+			a.settled = settleReady ? a.settled + dt : 0.0f;
 			// not while Skyrim's own stagger still runs underneath (the flag itself is ours while held, body/hold.cpp): its clip would show in the fade (Delirium plays the stagger,
 			// Skyrim keeps only its gameplay: the interrupted attack and the staggered state)
 			if (autoRelease_ && a.calm > 1.5f && !a.preRecovering && !a.blendingOut && !a.skyStagger) {
@@ -734,7 +742,7 @@ namespace delirium
 				}
 			}
 			// one body, Skyrim's ragdoll: once it lies still Skyrim takes over (corpse, or its own get-up)
-			if (autoRelease_ && a.settled > (a.death ? 1.0f : 0.15f)) {
+			if (autoRelease_ && a.settled > (a.death ? 1.0f : 0.40f)) {
 				Release(i, a.death ? "settled: the corpse is Skyrim's ragdoll already" : "settled: Skyrim's ragdoll gets up by itself");
 				return;
 			}
@@ -1230,12 +1238,12 @@ namespace delirium
 		}
 	}
 
-	void Engine::UpdateFatigue(Active& a, RE::Actor* a_actor, float a_dt)
+	void Engine::UpdateFatigue(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt)
 	{
 		if (!dl.nm_agent_set_strength || !dl.nm_agent_set_joint_strengths) {
 			return;
 		}
-		if (!fatigueEnable_) {
+		if (!fatigueEnable_ && !a.env.perched && balanceYield_ <= 0.0f) {
 			if (std::abs(a.fatigueStrength - 1.0f) > 1e-3f) {
 				a.fatigueStrength = 1.0f;
 				dl.nm_agent_set_strength(a.agent, 1.0f);
@@ -1250,48 +1258,79 @@ namespace delirium
 		const float stPct = av ? std::clamp(av->GetActorValue(RE::ActorValue::kStamina) / maxSt, 0.0f, 1.0f) : 1.0f;
 
 		float bodyStr = 1.0f;
-		if (a.death || a.heldDeath) {
-			if (!a.dyingDecayInit) {
-				a.dyingDecayInit = true;
-				a.dyingStartStrength = std::clamp(a.fatigueStrength, 0.25f, 1.0f);
+		if (fatigueEnable_) {
+			if (a.death || a.heldDeath) {
+				if (!a.dyingDecayInit) {
+					a.dyingDecayInit = true;
+					a.dyingStartStrength = std::clamp(a.fatigueStrength, 0.25f, 1.0f);
+					a.dyingElapsed = 0.0f;
+				}
+				a.dyingElapsed += a_dt;
+				const float u = std::clamp(a.dyingElapsed / std::max(fatigueDyingTime_, 0.1f), 0.0f, 1.0f);
+				const float rem = 1.0f - u;
+				bodyStr = 0.08f + (a.dyingStartStrength - 0.08f) * rem * rem;
+			} else {
+				a.dyingDecayInit = false;
 				a.dyingElapsed = 0.0f;
+				const float hpFactor = fatigueMinHealth_ + (1.0f - fatigueMinHealth_) * std::pow(hpPct, 0.85f);
+				const float stFactor = 1.0f - fatigueStaminaWeight_ * (1.0f - stPct);
+				bodyStr = std::clamp(hpFactor * stFactor, 0.20f, 1.0f);
 			}
-			a.dyingElapsed += a_dt;
-			const float u = std::clamp(a.dyingElapsed / std::max(fatigueDyingTime_, 0.1f), 0.0f, 1.0f);
-			const float rem = 1.0f - u;
-			bodyStr = 0.08f + (a.dyingStartStrength - 0.08f) * rem * rem;
-		} else {
-			a.dyingDecayInit = false;
-			a.dyingElapsed = 0.0f;
-			const float hpFactor = fatigueMinHealth_ + (1.0f - fatigueMinHealth_) * std::pow(hpPct, 0.85f);
-			const float stFactor = 1.0f - fatigueStaminaWeight_ * (1.0f - stPct);
-			bodyStr = std::clamp(hpFactor * stFactor, 0.20f, 1.0f);
 		}
 		a.fatigueStrength = bodyStr;
-		dl.nm_agent_set_strength(a.agent, bodyStr);
+		// When draped over steep/elevated clutter (box, stall counter, railing), temporarily soften muscles so limbs slide off cleanly
+		const float appliedBodyStr = a.env.perched ? std::clamp(bodyStr * perchedSoftness_, 0.12f, 1.0f) : bodyStr;
+		dl.nm_agent_set_strength(a.agent, appliedBodyStr);
 
 		std::array<float, 20> js;
 		js.fill(1.0f);
-		if (auto it = trauma_.find(a_actor->GetFormID()); it != trauma_.end()) {
-			auto& tr = it->second;
-			tr.lastUpdate = std::chrono::steady_clock::now();
-			if (!a.death && !a.heldDeath && fatigueDecayRate_ > 0.0f) {
-				const float decay = fatigueDecayRate_ * a_dt * (hpPct > 0.98f ? 4.0f : 1.0f);
-				for (float& z : tr.zone) {
-					z = std::max(0.0f, z - decay);
+		if (fatigueEnable_) {
+			if (auto it = trauma_.find(a_actor->GetFormID()); it != trauma_.end()) {
+				auto& tr = it->second;
+				tr.lastUpdate = std::chrono::steady_clock::now();
+				if (!a.death && !a.heldDeath && fatigueDecayRate_ > 0.0f) {
+					const float decay = fatigueDecayRate_ * a_dt * (hpPct > 0.98f ? 4.0f : 1.0f);
+					for (float& z : tr.zone) {
+						z = std::max(0.0f, z - decay);
+					}
+				}
+				auto applyZone = [&](std::size_t lo, std::size_t hi, float t) {
+					const float s = std::clamp(1.0f - t, 0.15f, 1.0f);
+					for (std::size_t j = lo; j <= hi; ++j) {
+						js[j] = s;
+					}
+				};
+				applyZone(0, 2, tr.zone[0]);    // Left leg
+				applyZone(3, 5, tr.zone[1]);    // Right leg
+				applyZone(12, 15, tr.zone[2]);  // Left arm
+				applyZone(16, 19, tr.zone[3]);  // Right arm
+				applyZone(6, 11, tr.zone[4]);   // Torso / neck
+			}
+		}
+		// Gradual pre-fall balance loss: as an upright NPC tilts past ~18 deg or stumbles hard, smoothly soften
+		// hips/knees/ankles so their legs buckle organically into deeper catch-steps before collapsing instead
+		// of staying rigid until the instant has_fallen flips true.
+		if (balanceYield_ > 0.0f && a_balancing && !a_fallen && !a.knockQueued && !a.death) {
+			float pp[3]{}, hp[3]{}, q[4]{}, cp[3]{}, cv[3]{};
+			dl.nm_agent_get_part_transform(a.agent, 0, pp, q);
+			dl.nm_agent_get_part_transform(a.agent, kHead, hp, q);
+			dl.nm_agent_get_com(a.agent, cp, cv);
+			const float dx = hp[0] - pp[0], dy = hp[1] - pp[1], dz = hp[2] - pp[2];
+			const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+			const float upDot = len > 0.1f ? std::clamp(dz / len, -1.0f, 1.0f) : 1.0f;
+			// cos(18 deg) ~= 0.951, cos(45 deg) ~= 0.707
+			const float tiltFrac = std::clamp((0.95f - upDot) / 0.25f, 0.0f, 1.0f);
+			const float hSpeed = std::sqrt(cv[0] * cv[0] + cv[1] * cv[1]);
+			const float velFrac = std::clamp((hSpeed - 1.3f) / 1.8f, 0.0f, 1.0f);
+			const float keFrac = std::clamp((a_ke - 7.0f) / 16.0f, 0.0f, 1.0f);
+			const float fatigueAmp = 1.0f + 0.45f * (1.0f - bodyStr);
+			const float instability = std::clamp(std::max(tiltFrac, 0.65f * velFrac + 0.35f * keFrac) * fatigueAmp, 0.0f, 1.0f);
+			if (instability > 0.02f) {
+				const float legYield = std::clamp(1.0f - balanceYield_ * instability, 0.38f, 1.0f);
+				for (std::size_t j = 0; j < 6; ++j) {
+					js[j] *= legYield;
 				}
 			}
-			auto applyZone = [&](std::size_t lo, std::size_t hi, float t) {
-				const float s = std::clamp(1.0f - t, 0.15f, 1.0f);
-				for (std::size_t j = lo; j <= hi; ++j) {
-					js[j] = s;
-				}
-			};
-			applyZone(0, 2, tr.zone[0]);    // Left leg
-			applyZone(3, 5, tr.zone[1]);    // Right leg
-			applyZone(12, 15, tr.zone[2]);  // Left arm
-			applyZone(16, 19, tr.zone[3]);  // Right arm
-			applyZone(6, 11, tr.zone[4]);   // Torso / neck
 		}
 		dl.nm_agent_set_joint_strengths(a.agent, js.data(), 20);
 	}

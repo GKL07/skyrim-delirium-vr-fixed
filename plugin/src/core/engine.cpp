@@ -179,6 +179,9 @@ namespace delirium
 			HookArrows();
 		}
 		HookPresent();
+		if (on(L"iCoreGetUp", 1)) {
+			HookGetUp();
+		}
 		if (on(L"iCoreNoKillMoves")) {
 			NoKillMoves();
 		}
@@ -275,6 +278,7 @@ namespace delirium
 		world::Leave();
 		UnhookUpdate3D();
 		UnhookPresent();
+		UnhookGetUp();
 		if (build_) {
 			dl.nm_build_destroy(build_);
 			build_ = nullptr;

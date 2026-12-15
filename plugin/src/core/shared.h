@@ -102,6 +102,8 @@ namespace delirium
 	std::array<float, 4> OriginalMassInv(const RE::hkpRigidBody* a_body, RE::FormID a_owner);
 	void                 RestoreOriginalMass(RE::Actor* a_actor);  // her ragdoll bodies back to those  // the render frame's end, for PublishShown
 	void UnhookPresent();
+	void HookGetUp();    // hooks.cpp: seamless ragdoll-to-getup C2 pose blend + Frame-0 lying heading align
+	void UnhookGetUp();
 	void PublishShown();  // body/show.cpp: every NPC's finished pose into what her skins read
 	void FrameSync();     // body/show.cpp: after the physics mods' frame sync, the same with what they wrote over her bones
 	inline std::atomic<bool> g_atPresent{ false };  // Present hooked: Show's pose waits for it (body/show.cpp)

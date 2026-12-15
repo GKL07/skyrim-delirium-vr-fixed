@@ -124,6 +124,24 @@ namespace delirium
 				"How fast limb trauma recovers per second while alive"),
 			F("Fatigue", "fDyingDecayTime", fatigueDyingTime_, 2.2, Range(0.3, 6.0), Timing, P, "Dying strength decay time",
 				"Seconds over which a dying NPC's muscle strength smoothly drains down to limp"),
+			F("Fatigue", "fBalanceYield", balanceYield_, 0.55, Range(0.0, 0.85), Strength, P, "Pre-fall balance yielding",
+				"Gradually softens knee/hip muscle strength as a stumbling NPC tilts past balance, producing organic buckling before collapse"),
+
+			// [Environment]
+			B("Environment", "bEnable", environment_, true, Reactions, P, "Environment reactions",
+				"NPCs react to walls, low railings/stalls/crates (fallOverWall), drop-offs (teeter), stairs (rollDownStairs), water (buoyancy), and uneven clutter"),
+			F("Environment", "fMinGroundHold", minGroundHold_, 0.75, Range(0.0, 3.0), Timing, P, "Minimum ground settle hold",
+				"Minimum seconds Delirium holds a fallen living NPC before handing back to Skyrim's get-up"),
+			F("Environment", "fPerchedHoldMax", perchedHoldMax_, 2.0, Range(0.0, 5.0), Timing, P, "Clutter slide-off hold cap",
+				"Extra seconds Delirium softens limbs and delays get-up while a fallen NPC is draped over a steep box/stall/fence edge"),
+			F("Environment", "fPerchedSoftness", perchedSoftness_, 0.30, Range(0.10, 1.0), Strength, P, "Clutter slide-off softness",
+				"Muscle strength multiplier while draped on steep/elevated clutter so limbs slide off instead of snagging"),
+
+			// [GetUp]
+			B("GetUp", "bEnable", getUpBlend_, true, Reactions, P, "Seamless ragdoll get-up",
+				"Replaces Skyrim's starfish freeze and heading snap with a Havok-native C2-quintic blend from the exact lying ragdoll pose"),
+			F("GetUp", "fBlendTime", getUpBlendTime_, 0.55, Range(0.15, 1.50), Timing, P, "Get-up blend duration",
+				"Seconds over which the lying ragdoll pose blends smoothly into the rising get-up animation (pelvis/spine extend 15% longer)"),
 
 			// [Creatures]
 			B("Creatures", "bDraugr", draugr_, true, Reactions, P, "Draugr", "Draugr react as people do (their body is fitted to their own bones). Off: Skyrim's own reactions"),
