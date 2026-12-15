@@ -347,8 +347,9 @@ namespace delirium
 		const float cap = a.speedCap;  // once: her death's spikes
 		a.speedCap = -1.0f;
 		for (std::size_t k = 0; k < n; ++k) {
-			auto& b = a.sky.bodies[k];
-			if (b.part >= 0 && b.part < 21 && (a.severed & (1u << b.part))) {
+			auto&     b = a.sky.bodies[k];
+			const int part = b.rotPart >= 0 ? b.rotPart : (b.posPart >= 0 ? b.posPart : b.follow);
+			if (part >= 0 && part < 21 && (a.severed & (1u << part))) {
 				b.hasTarget = false;
 				continue;
 			}
