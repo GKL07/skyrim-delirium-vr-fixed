@@ -252,6 +252,7 @@ namespace delirium
 		KillHeld(a_why);
 		std::scoped_lock l(lock_);
 		heldDied_.clear();
+		trauma_.clear();
 		while (!active_.empty()) {
 			Release(active_.size() - 1, a_why);
 		}

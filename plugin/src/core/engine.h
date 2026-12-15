@@ -301,9 +301,15 @@ namespace delirium
 			float                              hybridImpulse{};
 			int                                hybridHitPart{ -1 };
 			bool                               hybridLight{};
+			bool                               hybridHoldCombat{ true };  // false on non-interrupting light hybrid flinches/bumps
 			bool                               preRecovering{};
 			float                              preRecover{};
 			bool                               hybridActive{};
+			// Damage & stamina-scaled per-limb fatigue
+			float                              fatigueStrength{ 1.0f };
+			float                              dyingStartStrength{ 1.0f };
+			float                              dyingElapsed{};
+			bool                               dyingDecayInit{};
 			std::vector<RE::NiAVObject*>       nodeStack;
 		};
 
@@ -337,10 +343,12 @@ namespace delirium
 			bool         exact{};        // at is on her (else the chest)
 			V3           dir{};          // the way it pushes (unit)
 			float        push{};         // N s
+			float        damage{};       // raw hit damage for per-limb trauma accumulation
 			bool         knocks{};      // a shout that staggers as hard as Fus Ro Dah (kKnockStagger): only it takes a row's throw
 			int          element{ -1 };  // kFire / kShock: that reaction on top, for its own time
 			bool         shot{};         // a projectile went in: Delirium's shot task. Else by strength: a flinch or a step
-			bool         canStart{ true };  // may bring her into Delirium (a melee blow only joins a reaction)
+			bool         canStart{ true };  // may bring her into Delirium
+			bool         interrupt{ true }; // false on non-staggering light melee/bumps so Skyrim's animation keeps playing underneath
 			float        startChance{ 1.0f };  // chance it brings her in when she isn't in Delirium yet (a killing blow always does)
 			float        oomph{};        // 0-1, how far past a plain hit it is: a harder jolt (the shot's spin, lean, push)
 			bool         join{};         // a reaction started this moment (a direct hit, then its blast): only the push adds
@@ -438,6 +446,8 @@ namespace delirium
 		void  SetZeroPose(Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot);
 		void  SetIncomingPose(Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot);
 		void  UpdateHybridBlend(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt);
+		void  AddLimbTrauma(RE::Actor* a_actor, int a_part, float a_damage, float a_push);
+		void  UpdateFatigue(Active& a, RE::Actor* a_actor, float a_dt);
 		void WriteBones(Active& a_act);
 		// body/show.cpp: her meshes read the finished pose (Active::shown), not the bones while they are written
 		void Show(Active& a, RE::NiAVObject* a_root);
@@ -502,12 +512,29 @@ namespace delirium
 		bool          matchContact_{ true }; // [Ragdoll] bMatchContact: and grip and bounce as Delirium's parts do
 		// [Hybrid] animation-driven hybrid blending (per-joint activePose targets + physical pre-recovery)
 		bool          hybridBlend_{ true };         // [Hybrid] bEnable
-		float         hybridLightWeight_{ 0.60f };  // [Hybrid] fLightWeight: upper-body anim weight on bumps & light hits
-		float         hybridMedWeight_{ 0.30f };    // [Hybrid] fMediumWeight: upper-body anim weight on medium hits
-		float         hybridFullPhysPush_{ 115.0f }; // [Hybrid] fFullPhysicsPush: push (N s) above which impact is 100% pure physics
-		float         hybridHitDrop_{ 0.75f };      // [Hybrid] fHitZoneDrop: fraction of anim weight dropped on the struck limb/zone
-		float         hybridStiff_{ 11.5f };        // [Hybrid] fStiffness: muscle stiffness tracking the live animation pose
+		bool          hybridMeleeStart_{ true };    // [Hybrid] bStartOnMelee: light/plain melee hits activate non-interrupting hybrid recoil
+		float         hybridMinPush_{ 18.0f };      // [Hybrid] fMinHybridPush: minimum melee push (N s) to start hybrid recoil
+		float         hybridInterruptPush_{ 75.0f }; // [Hybrid] fInterruptPush: melee push (N s) above which attacks are interrupted (HoldCombat)
+		float         hybridLightWeight_{ 0.72f };  // [Hybrid] fLightWeight: upper-body anim weight on bumps & light hits
+		float         hybridMedWeight_{ 0.35f };    // [Hybrid] fMediumWeight: upper-body anim weight on medium hits
+		float         hybridFullPhysPush_{ 125.0f }; // [Hybrid] fFullPhysicsPush: push (N s) above which impact is 100% pure physics
+		float         hybridHitDrop_{ 0.85f };      // [Hybrid] fHitZoneDrop: fraction of anim weight dropped on the struck limb/zone
+		float         hybridStiff_{ 12.0f };        // [Hybrid] fStiffness: muscle stiffness tracking the live animation pose
 		bool          preRecovery_{ true };         // [Hybrid] bPreRecovery: physically muscle upper body back to Skyrim stance before blend-out
+		// [Fatigue] damage- and stamina-scaled whole-body and per-limb muscle fatigue
+		bool          fatigueEnable_{ true };       // [Fatigue] bEnable
+		float         fatigueMinHealth_{ 0.42f };   // [Fatigue] fMinHealthStrength: whole-body muscle strength near 0% HP
+		float         fatigueStaminaWeight_{ 0.25f }; // [Fatigue] fStaminaWeight: strength loss at 0% stamina (0..0.6)
+		float         fatigueTraumaScale_{ 1.8f };  // [Fatigue] fLimbTraumaScale: trauma added per hit relative to damage/maxHP
+		float         fatigueMaxWeakness_{ 0.80f }; // [Fatigue] fMaxLimbWeakness: max per-limb strength loss (0.80 -> down to 20% strength)
+		float         fatigueDecayRate_{ 0.04f };   // [Fatigue] fTraumaDecayRate: limb trauma recovery per second while alive
+		float         fatigueDyingTime_{ 2.2f };    // [Fatigue] fDyingDecayTime: seconds for dying NPCs to gradually lose strength 100% -> 8%
+		struct LimbTrauma
+		{
+			std::array<float, 5>                  zone{};  // 0: L leg, 1: R leg, 2: L arm, 3: R arm, 4: torso/neck
+			std::chrono::steady_clock::time_point lastUpdate{};
+		};
+		std::unordered_map<RE::FormID, LimbTrauma> trauma_;
 		bool          noKillMoves_{ true };  // [Deaths] bNoKillMoves
 		bool          noKillCams_{ true };   // [Deaths] bNoKillCams
 		float         dyingHealth_{ 70.0f };  // [Deaths] fDyingHealth: the killing blow as a shot at this health (0: fatal, every muscle off in 0.5 s)

@@ -49,7 +49,8 @@ namespace delirium
 	X(nm_build_scale) X(nm_build_destroy) X(nm_world_add_mesh) X(nm_world_raycast) X(nm_world_triangle_count) X(nm_agent_get_com) X(nm_agent_task_shot) X(nm_agent_task_balance) X(nm_agent_task_flinch) \
 	X(nm_agent_get_part_drives) X(nm_build_part_info) X(nm_agent_get_joint_accels) X(nm_agent_get_part_ext_torques) X(nm_agent_get_joint) \
 	X(nm_init_character_file) X(nm_build_from_character) X(nm_set_task_param) X(nm_build_remap) X(nm_build_part_frame) X(nm_build_part_joint) X(nm_build_turn_limit) \
-	X(nm_build_scale_limits) X(nm_agent_set_damping) X(nm_agent_set_passive_damping) X(nm_agent_set_restitution) \
+	X(nm_build_scale_limits) X(nm_agent_set_strength) X(nm_agent_set_joint_strengths) X(nm_agent_set_joint_strength) \
+	X(nm_agent_set_damping) X(nm_agent_set_passive_damping) X(nm_agent_set_restitution) \
 	X(nm_agent_set_incoming_transforms) X(nm_agent_set_active_pose) X(nm_agent_set_joint_pose_weights) X(nm_agent_pose_error) \
 	X(nm_agent_set_others) X(nm_agent_get_capsules)
 	struct Api
@@ -125,6 +126,7 @@ namespace delirium
 		bool                                  shout{};        // a shout's (a voice power's) hit
 		int                                   word{};         // its words, 1-3, from its spell (ShoutWord); 0: not known
 		float                                 stagger{};      // its spell's strongest stagger effect (Fus Ro Dah 1.5+)
+		float                                 reactedPush{};  // melee push already applied by OnHitData (prevents double-push on following OnStagger)
 	};
 	inline std::mutex                              g_hitLock;
 	inline std::unordered_map<RE::FormID, LastHit> g_lastHit;

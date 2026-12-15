@@ -113,9 +113,16 @@ namespace delirium
 			return;
 		}
 		if (b.join && a.age - a.lastPushAt < 0.3f) {
-			const float added = AddPush(a, at, b.dir, b.push);
-			logger::info("{:08X}: {} with the reaction just started: push {:.0f} N s added (wanted {:.0f}; {})", a_actor->GetFormID(), b.what, added,
-				b.push, b.note);
+			if (b.interrupt) {
+				a.hybridHoldCombat = true;
+				a.hybridLight = false;
+			}
+			if (b.push > 0.0f) {
+				const float added = AddPush(a, at, b.dir, b.push);
+				a.hybridImpulse += added;
+				logger::info("{:08X}: {} with the reaction just started: push {:.0f} N s added (wanted {:.0f}; {})", a_actor->GetFormID(), b.what, added,
+					b.push, b.note);
+			}
 			return;
 		}
 		// the reaction, from what the blow is and how hard: a projectile went in (GTA's shot task: health on its scale,
@@ -252,13 +259,20 @@ namespace delirium
 		}
 		how = fmt::format("[{}: {}] ", key, rule.text) + how;
 		Overlays(a, V3{ b.dir.x, b.dir.y, 0.0f });
-		a.hybridImpulse = (a.sincePush < 0.35f) ? std::max(a.hybridImpulse, push) : push;
+		const bool freshChain = a.sincePush >= 0.35f;
+		a.hybridImpulse = freshChain ? push : std::max(a.hybridImpulse, push);
 		a.hybridHitPart = part;
-		a.hybridLight = (b.type == kBlowBump) || (rule.base == "flinch") || (push < flinchBelow_);
+		a.hybridLight = !b.interrupt && ((b.type == kBlowBump) || (rule.base == "flinch") || (push < hybridInterruptPush_));
+		if (b.interrupt || push >= hybridInterruptPush_ || held || a.heldDeath || a.death) {
+			a.hybridHoldCombat = true;
+		} else if (freshChain && !a.holding) {
+			a.hybridHoldCombat = false;
+		}
 		if (a.preRecovering) {
 			a.preRecovering = false;
 			a.preRecover = 0.0f;
 		}
+		AddLimbTrauma(a_actor, part, b.damage, push);
 		Reacting(a);
 		logger::info("{:08X}: {} in the {}{}: {}{}, push {:.0f} N s (wanted {:.0f}; {}) along {:.2f} {:.2f} {:.2f}{}{}", a_actor->GetFormID(), b.what,
 			rig_[static_cast<std::size_t>(part)].name, b.exact ? "" : " (no point: the chest)", how,
@@ -335,6 +349,9 @@ namespace delirium
 				how += ", reacting on the ground";
 			}
 			a.settled = 0;
+		}
+		if (!a.death) {
+			AddLimbTrauma(a_actor, part, b.damage, push);
 		}
 		a.blend = 1.0f;
 		a.blendingOut = false;

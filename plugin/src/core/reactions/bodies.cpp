@@ -361,6 +361,7 @@ namespace delirium
 		// a limb or a torso at that speed: some 12 kg behind it, no more than a hard shove
 		// (seen: a thrown body arrives at 11 m/s; 25 per m/s knocked her flat every time)
 		b.push = std::min(bodyPush_ * speed, bodyMaxPush_);
+		b.interrupt = b.push >= hybridInterruptPush_;
 		b.note = fmt::format("{:08X}'s body at {:.1f} m/s", a_by ? a_by->GetFormID() : 0, speed);
 		React(a_target, b);
 	}

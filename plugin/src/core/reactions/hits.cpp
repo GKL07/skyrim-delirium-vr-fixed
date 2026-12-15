@@ -120,6 +120,7 @@ namespace delirium
 		b.oomph = std::clamp((scale - oomphFrom_) / (oomphTo_ - oomphFrom_), 0.0f, 1.0f);
 		b.push = arrowPush_ * scale * (1.0f + oomphPush_ * b.oomph) * Rand(1.0f, 1.17f);
 		if (hit) {
+			b.damage = last.damage;
 			b.by = last.from.get();
 		}
 		b.note = fmt::format("{:.0f} damage x{:.2f}, oomph {:.2f}", hit ? last.damage : 0.0f, scale, b.oomph);
@@ -177,11 +178,20 @@ namespace delirium
 			spellDamage = prev.damage;
 			spellElement = prev.element;
 		}
+		const bool meleeAlive = !blast && h.strike > 0.0f && a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth) > a_hit.totalDamage;
+		const bool heavyBlow = meleeAlive && (a_hit.flags.any(RE::HitData::Flag::kPowerAttack) ||
+		                                      a_hit.flags.any(RE::HitData::Flag::kBash) ||
+		                                      h.strike >= hybridInterruptPush_);
+		const bool hybridStart = meleeAlive && hybridBlend_ && hybridMeleeStart_ && h.strike >= hybridMinPush_ && !a_hit.flags.any(RE::HitData::Flag::kBlocked);
+		if (meleeAlive && (heavyBlow || hybridStart || Upright(a_target))) {
+			h.reactedPush = h.strike;
+		}
 		if (!blast) {
 			RecordHit(a_target->GetFormID(), h);
 		}
-		// a blow while Delirium has her (no stagger then: she is staggered already). Not the killing one: death plays that
-		if (h.strike > 0.0f && a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth) > a_hit.totalDamage) {
+		// Heavy/power/bash melee hits always activate Delirium (even when Skyrim VR reports stagger 0.00 on fists/poise).
+		// Light/plain melee hits also activate in non-interrupting Hybrid Mode so NPCs physically recoil while keeping combat animations.
+		if (meleeAlive) {
 			Blow b;
 			b.what = "blow";
 			b.by = a_hit.aggressor.get();
@@ -189,7 +199,9 @@ namespace delirium
 			b.exact = h.exact;
 			b.dir = { h.strikeDir.x, h.strikeDir.y, h.strikeDir.z };
 			b.push = h.strike;
-			b.canStart = false;
+			b.damage = a_hit.totalDamage;
+			b.canStart = heavyBlow || hybridStart;
+			b.interrupt = heavyBlow;
 			b.melee = true;
 			b.type = kBlowMelee;
 			b.oomph = meleePush_ > 0.0f ? std::clamp((b.push / meleePush_ - meleeOomphFrom_) / (meleeOomphTo_ - meleeOomphFrom_), 0.0f, 1.0f) : 0.0f;
@@ -248,6 +260,7 @@ namespace delirium
 		b.dir = dir;
 		b.oomph = std::clamp((scale - oomphFrom_) / (oomphTo_ - oomphFrom_), 0.0f, 1.0f);
 		b.push = blastPush_ * scale * (1.0f + oomphPush_ * b.oomph) * Rand(0.95f, 1.1f);
+		b.damage = damage;
 		b.join = true;
 		// thrown: by the damage and how near, away from the centre and up
 		const float v = std::min(flyMax_, flySpeed_ * scale * Rand(0.9f, 1.15f));
@@ -432,6 +445,17 @@ namespace delirium
 			b.knocks = last.stagger >= kKnockStagger;
 			b.note = fmt::format("{} word{} ({}), stagger {:.2f}{}, ", b.word, b.word > 1 ? "s" : "", from, last.stagger, b.knocks ? " (knocks down)" : "");
 		}
+		if (hit) {
+			b.damage = last.damage;
+		}
+		// If OnHitData already reacted to this exact melee blow a frame earlier, only add the extra stagger boost
+		// (and upgrade hybridHoldCombat to interrupt) instead of double-pushing or double-counting limb trauma.
+		if (hit && last.strike > 0.0f && last.reactedPush > 0.0f &&
+			std::chrono::duration<float>(std::chrono::steady_clock::now() - last.when).count() < 0.25f) {
+			b.join = true;
+			b.damage = 0.0f;
+			b.push = std::max(0.0f, b.push - last.reactedPush);
+		}
 		b.note += fmt::format("magnitude {:.2f}, {}, {:.0f} damage x{:.2f}, oomph {:.2f}", a_magnitude, why, hit ? last.damage : 0.0f, scale, b.oomph);
 		React(a_target, b);
 	}
@@ -491,6 +515,7 @@ namespace delirium
 		Blow b;
 		b.what = "bump";
 		b.type = kBlowBump;
+		b.interrupt = false;
 		b.by = a_bumper && a_bumper != a_target ? RE::ActorPtr(a_bumper) : RE::ActorPtr{};
 		b.dir = { d.x, d.y, 0.0f };
 		b.push = bumpPush_ * Rand(0.9f, 1.1f);

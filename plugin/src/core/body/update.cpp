@@ -676,7 +676,9 @@ namespace delirium
 				});
 			} else if (!a.knockQueued) {
 				FollowActor(a, a_actor);
-				HoldCombat(a, a_actor, dt);
+				if (a.hybridHoldCombat || !balancing || fallen) {
+					HoldCombat(a, a_actor, dt);
+				}
 			}
 			if (a.knockQueued && static_cast<int>(a.age) != static_cast<int>(a.age - dt)) {
 				logger::info("  ragdoll: knock state {}, in state {}, {} bodies, {} drives, fastest steer {:.1f} m/s, top node lag up to {:.2f} rad",
@@ -710,6 +712,8 @@ namespace delirium
 				a.maxSpeed = 0;
 				a.maxRootLag = 0;
 			}
+			// Damage- and stamina-scaled per-limb fatigue + gradual dying strength decay
+			UpdateFatigue(a, a_actor, dt);
 			// Animation-driven hybrid blending (per-joint activePose weights on bumps/light-medium hits + physical pre-recovery)
 			UpdateHybridBlend(a, a_actor, balancing, fallen, ke, dt);
 			// back to Skyrim's animation once it has caught itself and stood still (fallback when pre-recovery is off or arm severed)
@@ -1075,29 +1079,33 @@ namespace delirium
 			return;
 		}
 		// Phase 1: Physical activePose pre-recovery once upright balance stabilizes -> seamless zero-snap exit
-		const bool canPreRecover = preRecovery_ && autoRelease_ && !a.skyStagger && a.sincePush > 0.45f && a_ke < 3.0f;
+		const float preDelay = a.hybridLight ? 0.25f : 0.45f;
+		const bool  canPreRecover = preRecovery_ && autoRelease_ && !a.skyStagger && a.sincePush > preDelay && a_ke < (a.hybridLight ? 4.0f : 3.0f);
 		if (canPreRecover) {
 			if (!a.preRecovering) {
 				a.preRecovering = true;
 				a.preRecover = 0.0f;
-				logger::info("{:08X}: pre-recovery: activePose upper body into Skyrim stance (KE {:.2f})", a_actor->GetFormID(), a_ke);
+				logger::info("{:08X}: pre-recovery: activePose upper body into Skyrim stance (KE {:.2f}{})", a_actor->GetFormID(), a_ke, a.hybridLight ? ", light hybrid" : "");
 			}
 			a.preRecover += a_dt;
-			const float t = std::clamp(a.preRecover / 0.50f, 0.0f, 1.0f);
+			const float rampDur = a.hybridLight ? 0.30f : 0.50f;
+			const float t = std::clamp(a.preRecover / rampDur, 0.0f, 1.0f);
 			const float s = t * t * (3.0f - 2.0f * t);
 			std::array<float, 20> w{};
 			for (std::size_t j = 6; j < 20; ++j) {
 				w[j] = 0.90f * s;
 			}
-			if (a_ke < 1.5f) {
+			if (a_ke < 1.8f || a.hybridLight) {
 				for (std::size_t j = 0; j < 6; ++j) {
-					w[j] = 0.30f * s;
+					w[j] = 0.35f * s;
 				}
 			}
 			dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, std::max(hybridStiff_, 12.5f));
 			a.hybridActive = true;
 			const float poseErr = dl.nm_agent_pose_error ? dl.nm_agent_pose_error(a.agent, "ub") : 1.0f;
-			if (a_ke < 1.8f && a.preRecover >= 0.28f && (poseErr < 0.22f || a.preRecover >= 0.80f)) {
+			const float minTime = a.hybridLight ? 0.18f : 0.28f;
+			const float maxTime = a.hybridLight ? 0.50f : 0.80f;
+			if (a_ke < (a.hybridLight ? 2.5f : 1.8f) && a.preRecover >= minTime && (poseErr < 0.24f || a.preRecover >= maxTime)) {
 				a.preRecovering = false;
 				a.preRecover = 0.0f;
 				a.blendingOut = true;
@@ -1115,55 +1123,177 @@ namespace delirium
 		}
 		float baseW = 0.0f;
 		if (a.hybridLight || a.hybridImpulse <= flinchBelow_) {
-			const float ramp = std::clamp(a.sincePush / 0.45f, 0.0f, 1.0f);
-			baseW = hybridLightWeight_ + (0.85f - hybridLightWeight_) * ramp;
+			const float ramp = std::clamp(a.sincePush / 0.35f, 0.0f, 1.0f);
+			baseW = hybridLightWeight_ + (0.88f - hybridLightWeight_) * ramp;
 		} else if (a.hybridImpulse < hybridFullPhysPush_) {
 			const float span = std::max(hybridFullPhysPush_ - flinchBelow_, 1.0f);
 			const float frac = std::clamp(1.0f - (a.hybridImpulse - flinchBelow_) / span, 0.0f, 1.0f);
-			const float ramp = std::clamp((a.sincePush - 0.15f) / 0.50f, 0.0f, 1.0f);
-			baseW = std::clamp(hybridMedWeight_ * frac + 0.50f * ramp, 0.0f, 0.80f);
+			const float ramp = std::clamp((a.sincePush - 0.12f) / 0.45f, 0.0f, 1.0f);
+			baseW = std::clamp(hybridMedWeight_ * frac + 0.50f * ramp, 0.0f, 0.82f);
 		} else if (a.sincePush > 0.35f) {
 			// Heavy hit: pure physics on impact, gently starts regaining posture after 0.35 s
 			const float ramp = std::clamp((a.sincePush - 0.35f) / 0.60f, 0.0f, 1.0f);
 			baseW = 0.45f * ramp;
 		}
+		// Fatigue coupling: exhausted/bloodied NPCs hold their animated stance looser and yield more physically
+		if (fatigueEnable_) {
+			baseW *= (0.45f + 0.55f * std::clamp(a.fatigueStrength, 0.0f, 1.0f));
+		}
 		if (baseW <= 0.01f) {
 			clearBlend();
 			return;
 		}
-		// Legs (0..5) stay 0.0 so bodyBalance owns physical catch-stepping; upper body (6..19) blends toward animation
+		// Upper body (6..19) blends toward live animation; legs stay 0.0 for full balance except gentle tracking on light non-interrupting hits
 		std::array<float, 20> w{};
+		if (a.hybridLight && a_ke < 4.5f) {
+			const float legW = std::clamp(baseW * 0.45f, 0.0f, 0.38f);
+			for (std::size_t j = 0; j < 6; ++j) {
+				w[j] = legW;
+			}
+		}
 		for (std::size_t j = 6; j < 20; ++j) {
 			w[j] = baseW;
 		}
 		// Hit-zone localization: the struck limb/zone relaxes into pure physics recoil while unhit limbs hold posture
-		const float zoneDecay = 1.0f - std::clamp(a.sincePush / 0.40f, 0.0f, 1.0f);
-		const float hitScale = std::clamp(1.0f - hybridHitDrop_ * zoneDecay, 0.10f, 1.0f);
+		const float zoneDecay = 1.0f - std::clamp(a.sincePush / 0.45f, 0.0f, 1.0f);
+		const float hitScale = std::clamp(1.0f - hybridHitDrop_ * zoneDecay, 0.08f, 1.0f);
 		const int   hp = a.hybridHitPart;
 		if (hp >= 13 && hp <= 16) {
-			// Left arm (clavicle_L=12, shoulder_L=13, elbow_L=14, wrist_L=15)
 			for (std::size_t j = 12; j <= 15; ++j) {
 				w[j] *= hitScale;
 			}
 		} else if (hp >= 17 && hp <= 20) {
-			// Right arm (clavicle_R=16, shoulder_R=17, elbow_R=18, wrist_R=19)
 			for (std::size_t j = 16; j <= 19; ++j) {
 				w[j] *= hitScale;
 			}
 		} else if (hp == 11 || hp == 12) {
-			// Neck & head (neck_lower=10, neck_upper=11), mild give in upper spine (8..9)
-			w[10] *= hitScale * 0.6f;
-			w[11] *= hitScale * 0.6f;
-			w[8] *= 0.5f + 0.5f * hitScale;
-			w[9] *= 0.5f + 0.5f * hitScale;
+			w[10] *= hitScale * 0.5f;
+			w[11] *= hitScale * 0.5f;
+			w[8] *= 0.45f + 0.55f * hitScale;
+			w[9] *= 0.45f + 0.55f * hitScale;
 		} else if (hp >= 7 && hp <= 10) {
-			// Torso / chest (spine_0..3 = 6..9)
 			for (std::size_t j = 6; j <= 9; ++j) {
+				w[j] *= hitScale;
+			}
+		} else if (hp >= 1 && hp <= 3) {
+			for (std::size_t j = 0; j <= 2; ++j) {
+				w[j] *= hitScale;
+			}
+		} else if (hp >= 4 && hp <= 6) {
+			for (std::size_t j = 3; j <= 5; ++j) {
 				w[j] *= hitScale;
 			}
 		}
 		dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, hybridStiff_);
 		a.hybridActive = true;
+	}
+
+	void Engine::AddLimbTrauma(RE::Actor* a_actor, int a_part, float a_damage, float a_push)
+	{
+		if (!fatigueEnable_ || !a_actor || a_part <= 0 || a_part >= 21) {
+			return;
+		}
+		int z = -1;
+		if (a_part >= 1 && a_part <= 3) {
+			z = 0;  // Left leg
+		} else if (a_part >= 4 && a_part <= 6) {
+			z = 1;  // Right leg
+		} else if (a_part >= 13 && a_part <= 16) {
+			z = 2;  // Left arm
+		} else if (a_part >= 17 && a_part <= 20) {
+			z = 3;  // Right arm
+		} else if (a_part >= 7 && a_part <= 12) {
+			z = 4;  // Torso / neck / head
+		}
+		if (z < 0) {
+			return;
+		}
+		auto*       av = a_actor->AsActorValueOwner();
+		const float maxHp = av ? std::max(av->GetPermanentActorValue(RE::ActorValue::kHealth), 40.0f) : 100.0f;
+		const float dmgShare = a_damage > 0.0f ? (a_damage / maxHp) : (a_push > 40.0f ? 0.05f : 0.02f);
+		const float add = std::clamp(dmgShare * fatigueTraumaScale_, 0.0f, 0.55f);
+		if (add <= 0.001f) {
+			return;
+		}
+		const auto now = std::chrono::steady_clock::now();
+		if (trauma_.size() > 128) {
+			std::erase_if(trauma_, [&](const auto& kv) { return now - kv.second.lastUpdate > std::chrono::seconds(90); });
+		}
+		auto&       tr = trauma_[a_actor->GetFormID()];
+		const float prev = tr.zone[static_cast<std::size_t>(z)];
+		tr.zone[static_cast<std::size_t>(z)] = std::clamp(prev + add, 0.0f, fatigueMaxWeakness_);
+		tr.lastUpdate = now;
+		static constexpr const char* kZoneNames[5]{ "left leg", "right leg", "left arm", "right arm", "torso/neck" };
+		if (prev < 0.35f && tr.zone[static_cast<std::size_t>(z)] >= 0.35f) {
+			logger::info("{:08X}: limb trauma: {} weakened to {:.0f}% strength", a_actor->GetFormID(), kZoneNames[z],
+				(1.0f - tr.zone[static_cast<std::size_t>(z)]) * 100.0f);
+		}
+	}
+
+	void Engine::UpdateFatigue(Active& a, RE::Actor* a_actor, float a_dt)
+	{
+		if (!dl.nm_agent_set_strength || !dl.nm_agent_set_joint_strengths) {
+			return;
+		}
+		if (!fatigueEnable_) {
+			if (std::abs(a.fatigueStrength - 1.0f) > 1e-3f) {
+				a.fatigueStrength = 1.0f;
+				dl.nm_agent_set_strength(a.agent, 1.0f);
+				dl.nm_agent_set_joint_strengths(a.agent, nullptr, 0);
+			}
+			return;
+		}
+		auto*       av = a_actor->AsActorValueOwner();
+		const float maxHp = av ? std::max(av->GetPermanentActorValue(RE::ActorValue::kHealth), 1.0f) : 100.0f;
+		const float hpPct = av ? std::clamp(av->GetActorValue(RE::ActorValue::kHealth) / maxHp, 0.0f, 1.0f) : 1.0f;
+		const float maxSt = av ? std::max(av->GetPermanentActorValue(RE::ActorValue::kStamina), 1.0f) : 100.0f;
+		const float stPct = av ? std::clamp(av->GetActorValue(RE::ActorValue::kStamina) / maxSt, 0.0f, 1.0f) : 1.0f;
+
+		float bodyStr = 1.0f;
+		if (a.death || a.heldDeath) {
+			if (!a.dyingDecayInit) {
+				a.dyingDecayInit = true;
+				a.dyingStartStrength = std::clamp(a.fatigueStrength, 0.25f, 1.0f);
+				a.dyingElapsed = 0.0f;
+			}
+			a.dyingElapsed += a_dt;
+			const float u = std::clamp(a.dyingElapsed / std::max(fatigueDyingTime_, 0.1f), 0.0f, 1.0f);
+			const float rem = 1.0f - u;
+			bodyStr = 0.08f + (a.dyingStartStrength - 0.08f) * rem * rem;
+		} else {
+			a.dyingDecayInit = false;
+			a.dyingElapsed = 0.0f;
+			const float hpFactor = fatigueMinHealth_ + (1.0f - fatigueMinHealth_) * std::pow(hpPct, 0.85f);
+			const float stFactor = 1.0f - fatigueStaminaWeight_ * (1.0f - stPct);
+			bodyStr = std::clamp(hpFactor * stFactor, 0.20f, 1.0f);
+		}
+		a.fatigueStrength = bodyStr;
+		dl.nm_agent_set_strength(a.agent, bodyStr);
+
+		std::array<float, 20> js;
+		js.fill(1.0f);
+		if (auto it = trauma_.find(a_actor->GetFormID()); it != trauma_.end()) {
+			auto& tr = it->second;
+			tr.lastUpdate = std::chrono::steady_clock::now();
+			if (!a.death && !a.heldDeath && fatigueDecayRate_ > 0.0f) {
+				const float decay = fatigueDecayRate_ * a_dt * (hpPct > 0.98f ? 4.0f : 1.0f);
+				for (float& z : tr.zone) {
+					z = std::max(0.0f, z - decay);
+				}
+			}
+			auto applyZone = [&](std::size_t lo, std::size_t hi, float t) {
+				const float s = std::clamp(1.0f - t, 0.15f, 1.0f);
+				for (std::size_t j = lo; j <= hi; ++j) {
+					js[j] = s;
+				}
+			};
+			applyZone(0, 2, tr.zone[0]);    // Left leg
+			applyZone(3, 5, tr.zone[1]);    // Right leg
+			applyZone(12, 15, tr.zone[2]);  // Left arm
+			applyZone(16, 19, tr.zone[3]);  // Right arm
+			applyZone(6, 11, tr.zone[4]);   // Torso / neck
+		}
+		dl.nm_agent_set_joint_strengths(a.agent, js.data(), 20);
 	}
 
 }
