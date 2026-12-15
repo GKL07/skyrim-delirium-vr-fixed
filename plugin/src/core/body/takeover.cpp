@@ -139,6 +139,9 @@ namespace delirium
 			logger::error("agent: {}", LastError());
 			return false;
 		}
+		dl.nm_agent_set_damping(act->agent, muscleDamp_);
+		dl.nm_agent_set_passive_damping(act->agent, passiveDamp_);
+		dl.nm_agent_set_restitution(act->agent, restitution_);
 		AddWorld(*act, a_actor, act->origin, false);
 		{
 			// the agent starts in its build's standing stance: kept, each part in its parent's frame, for StandingLegs

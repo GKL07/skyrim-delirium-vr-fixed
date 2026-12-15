@@ -105,10 +105,17 @@ namespace delirium
 		}
 		usingGta_ = gta;
 		dl.nm_set_task_param("NMShot_Standing", "*", "shotMaxSteps", static_cast<float>(maxSteps_));
-		build_ =dl.nm_build_from_character(text.c_str());
+		build_ = dl.nm_build_from_character(text.c_str());
 		if (!build_) {
 			logger::error("body {}: {}", buildPath_, LastError());
 			return false;
+		}
+		if (std::abs(limitScale_ - 1.0f) > 1e-3f) {
+			if (dl.nm_build_scale_limits(build_, -1, limitScale_) < 0) {
+				logger::warn("limit scale {:.2f}: {}", limitScale_, LastError());
+			} else {
+				logger::info("scaled all joint ROM limits by x{:.2f}", limitScale_);
+			}
 		}
 		std::ifstream in(rigPath_);
 		if (!in) {
@@ -228,6 +235,15 @@ namespace delirium
 		}
 		if ((has("Deaths.bNoKillMoves") && noKillMoves_) || (has("Deaths.bNoKillCams") && noKillCams_)) {
 			NoKillMoves();  // turned off again only by a new game start (a save keeps the KillMove global)
+		}
+		if (has("Ragdoll.fMuscleDamping") || has("Ragdoll.fPassiveDamping") || has("Ragdoll.fRestitution")) {
+			for (const auto& act : active_) {
+				if (act && act->agent) {
+					dl.nm_agent_set_damping(act->agent, muscleDamp_);
+					dl.nm_agent_set_passive_damping(act->agent, passiveDamp_);
+					dl.nm_agent_set_restitution(act->agent, restitution_);
+				}
+			}
 		}
 	}
 

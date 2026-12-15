@@ -196,7 +196,7 @@ namespace delirium
 					a.sky.material[k] = { b.body->material.friction, b.body->material.restitution };
 					const std::string nm = b.node ? b.node->name.c_str() : "";
 					b.body->material.friction = nm.find("Foot") != std::string::npos ? 1.0f : nm.find("Hand") != std::string::npos ? 2.25f : 0.75f;
-					b.body->material.restitution = 0.4f;
+					b.body->material.restitution = restitution_;
 				}
 			}
 			logger::info("  {} of Skyrim's bodies weigh{} as Delirium's parts while it drives", n, matchContact_ ? ", grip and bounce" : "");
@@ -240,7 +240,9 @@ namespace delirium
 			}
 			inv[k] = m;
 		}
-		const float     h = std::clamp(a_dt, 0.0f, 0.05f) * gain_;
+		const float     dtClamped = std::clamp(a_dt, 0.0f, 0.05f);
+		const float     h = dtClamped * gain_;
+		const float     df = damp_ > 0.0f ? (1.0f - std::pow(1.0f - std::clamp(damp_, 0.0f, 0.99f), dtClamped * 60.0f)) : 0.0f;
 		std::vector<V3> dw(n), dv(n);
 		for (int p = 1; p < 21; ++p) {
 			if (a.severed & (1u << p)) {
@@ -252,12 +254,11 @@ namespace delirium
 				continue;
 			}
 			V3 want = Scl({ ac[0], ac[1], ac[2] }, h);
-			if (damp_ > 0.0f) {
-				// tensed muscles: the joint's spin (child vs parent) is cut by damp_ this step. Skyrim's joints have almost
-				// no damping of their own, so limbs bounce on landing
+			if (df > 0.0f) {
+				// tensed muscles: the joint's relative spin (child vs parent) is damped frame-rate-independently each step
 				const auto* wc = reinterpret_cast<const float*>(&a.sky.bodies[c].body->motion.angularVelocity);
 				const auto* wp = reinterpret_cast<const float*>(&a.sky.bodies[pb].body->motion.angularVelocity);
-				want = Sub(want, Scl({ wc[0] - wp[0], wc[1] - wp[1], wc[2] - wp[2] }, damp_));
+				want = Sub(want, Scl({ wc[0] - wp[0], wc[1] - wp[1], wc[2] - wp[2] }, df));
 			}
 			const float lw = len(want);
 			if (lw > a.maxWant) {

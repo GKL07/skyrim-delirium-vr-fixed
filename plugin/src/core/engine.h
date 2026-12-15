@@ -482,9 +482,13 @@ namespace delirium
 		bool          collision_{ true };
 		bool          takeOver_{ true };  // [Ragdoll] bTakeOver
 		float         gain_{ 1.0f };      // [Ragdoll] fTorqueGain
-		float         damp_{ 0.0f };      // [Ragdoll] fJointDamping: share of a joint's spin its muscles take out per step
+		float         muscleDamp_{ 1.45f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)
+		float         passiveDamp_{ 6.0f };   // [Ragdoll] fPassiveDamping: viscous joint damping (1/s) even when muscles relax
+		float         restitution_{ 0.10f };  // [Ragdoll] fRestitution: contact bounce (lower = less rubbery floor/wall bounce)
+		float         limitScale_{ 1.0f };    // [Ragdoll] fLimitScale: global joint ROM multiplier (<1 tightens all joints)
+		float         damp_{ 0.18f };         // [Ragdoll] fJointDamping: Havok joint angular damping per 60 Hz step in TorqueMode
 		bool          show_{ true };      // her meshes read the finished pose (body/show.cpp); `show off` for a before/after check
-		float         friction_{ 0.0f };  // [Ragdoll] fJointFriction: Skyrim's joint friction while Delirium drives (1 = untouched)
+		float         friction_{ 0.25f }; // [Ragdoll] fJointFriction: Skyrim's joint friction while Delirium drives (1 = untouched)
 		bool          matchMass_{ true }; // [Ragdoll] bMatchMass: Skyrim's bodies weigh what Delirium's parts do while it drives
 		bool          matchContact_{ true }; // [Ragdoll] bMatchContact: and grip and bounce as Delirium's parts do
 		bool          noKillMoves_{ true };  // [Deaths] bNoKillMoves
