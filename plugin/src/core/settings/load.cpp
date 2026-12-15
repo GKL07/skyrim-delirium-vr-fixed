@@ -181,6 +181,8 @@ namespace delirium
 	{
 		logger::info("ragdoll physics: torque gain {:.2f}, muscle damping x{:.2f}, passive viscosity {:.1f}/s, restitution {:.2f}, ROM scale x{:.2f}, Havok joint damping {:.2f}, joint friction x{:.2f}, match masses {}",
 			gain_, muscleDamp_, passiveDamp_, restitution_, limitScale_, damp_, friction_, matchMass_);
+		logger::info("hybrid blending: {}, light {:.2f}, medium {:.2f}, full physics above {:.0f} N s, hit-zone drop {:.2f}, stiffness {:.1f}, pre-recovery {}",
+			hybridBlend_, hybridLightWeight_, hybridMedWeight_, hybridFullPhysPush_, hybridHitDrop_, hybridStiff_, preRecovery_);
 		logger::info("[Spells] start chance: missiles {:.0f}-{:.0f} %, channels {:.0f}-{:.0f} % a second (full health - near death)", spellChance_[0] * 100.0f,
 			spellChance_[1] * 100.0f, channelChance_[0] * 100.0f, channelChance_[1] * 100.0f);
 		logger::info("oomph: from x{:.2f} to x{:.2f} damage scale; twist x(1 + {:.1f}), push x(1 + {:.1f})", oomphFrom_, oomphTo_, oomphSpin_, oomphPush_);

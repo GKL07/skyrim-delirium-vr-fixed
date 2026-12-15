@@ -183,6 +183,7 @@ namespace delirium
 		// the posture the muscles and balance hold: the NPC's own pose, not the GTA character's stance (standing: her
 		// legs from the body's own stance, see StandingLegs)
 		{
+			SetIncomingPose(*act, pos, rot);
 			auto zp = pos;
 			auto zr = rot;
 			if (!a_takeover) {
@@ -359,6 +360,19 @@ namespace delirium
 			logger::error("zero pose: {}", LastError());
 			a.logged = true;
 		}
+	}
+
+	void Engine::SetIncomingPose(Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot)
+	{
+		if (!dl.nm_agent_set_incoming_transforms) {
+			return;
+		}
+		std::array<float, 21 * 7> tf{};
+		for (std::size_t i = 0; i < 21; ++i) {
+			const float v[7]{ pos[i].x, pos[i].y, pos[i].z, rot[i].x, rot[i].y, rot[i].z, rot[i].w };
+			std::copy_n(v, 7, tf.begin() + static_cast<std::ptrdiff_t>(i * 7));
+		}
+		dl.nm_agent_set_incoming_transforms(a.agent, tf.data(), 21);
 	}
 
 	void Engine::Release(std::size_t a_i, const char* a_why)

@@ -50,6 +50,7 @@ namespace delirium
 	X(nm_agent_get_part_drives) X(nm_build_part_info) X(nm_agent_get_joint_accels) X(nm_agent_get_part_ext_torques) X(nm_agent_get_joint) \
 	X(nm_init_character_file) X(nm_build_from_character) X(nm_set_task_param) X(nm_build_remap) X(nm_build_part_frame) X(nm_build_part_joint) X(nm_build_turn_limit) \
 	X(nm_build_scale_limits) X(nm_agent_set_damping) X(nm_agent_set_passive_damping) X(nm_agent_set_restitution) \
+	X(nm_agent_set_incoming_transforms) X(nm_agent_set_active_pose) X(nm_agent_set_joint_pose_weights) X(nm_agent_pose_error) \
 	X(nm_agent_set_others) X(nm_agent_get_capsules)
 	struct Api
 	{

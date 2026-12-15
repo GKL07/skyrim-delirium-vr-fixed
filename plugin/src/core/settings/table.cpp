@@ -87,6 +87,22 @@ namespace delirium
 			B("Ragdoll", "bMatchContact", matchContact_, true, Advanced, P, "Delirium's grip and bounce", "And grip the ground and bounce as Delirium's parts do"),
 			B("Ragdoll", "bTurnAboutJoint", aboutJoint_, true, Advanced, kHidden, "Turn about the joint", "Dev: a muscle turns the limb about its joint"),
 
+			// [Hybrid]
+			B("Hybrid", "bEnable", hybridBlend_, true, Reactions, P, "Hybrid animation blending",
+				"Continuously blends Skyrim's live upper-body animations with Euphoria physics on bumps and light-to-medium hits (RDR2 style)"),
+			F("Hybrid", "fLightWeight", hybridLightWeight_, 0.60, Range(0.0, 0.95), Strength, P, "Light hit animation weight",
+				"Upper-body animation blend weight on bumps and light hits (higher keeps weapon/guard posture tighter while physically recoiling)"),
+			F("Hybrid", "fMediumWeight", hybridMedWeight_, 0.30, Range(0.0, 0.95), Strength, P, "Medium hit animation weight",
+				"Starting upper-body animation weight on medium hits before ramping back up as balance stabilizes"),
+			F("Hybrid", "fFullPhysicsPush", hybridFullPhysPush_, 115.0, Range(40.0, 300.0), Strength, P, "Full physics above push",
+				"Impacts above this push (N s) use 100% pure physics recoil until recovery begins"),
+			F("Hybrid", "fHitZoneDrop", hybridHitDrop_, 0.75, Range(0.0, 0.95), Strength, P, "Hit-zone relaxation",
+				"How much the struck limb/zone drops toward pure physics recoil while unhit limbs keep holding their animated posture"),
+			F("Hybrid", "fStiffness", hybridStiff_, 11.5, Range(4.0, 18.0), Advanced, P, "Hybrid tracking stiffness",
+				"Muscle stiffness driving blended joints toward Skyrim's live animation pose"),
+			B("Hybrid", "bPreRecovery", preRecovery_, true, Reactions, P, "Physical pre-recovery",
+				"Physically muscles the upper body back into Skyrim's live stance via activePose before handing back control (eliminates pose snaps)"),
+
 			// [Creatures]
 			B("Creatures", "bDraugr", draugr_, true, Reactions, P, "Draugr", "Draugr react as people do (their body is fitted to their own bones). Off: Skyrim's own reactions"),
 			B("Creatures", "bSkeletons", skeletons_, true, Reactions, P, "Skeletons (very experimental)", "Very experimental. Skeletons react as people do (fitted to their own bones). Off: Skyrim's own reactions"),

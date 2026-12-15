@@ -601,6 +601,7 @@ namespace delirium
 						zp[i] = Sub(Add(zp[pa], Rot(zr[pa], a.inParent[i])), Rot(zr[i], anchor));
 					}
 				}
+				SetIncomingPose(a, zp, zr);
 				StandingLegs(a, zp, zr);
 				SetZeroPose(a, zp, zr);
 			}

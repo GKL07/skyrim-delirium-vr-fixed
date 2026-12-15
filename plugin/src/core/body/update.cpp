@@ -710,14 +710,16 @@ namespace delirium
 				a.maxSpeed = 0;
 				a.maxRootLag = 0;
 			}
-			// back to Skyrim's animation once it has caught itself and stood still
+			// Animation-driven hybrid blending (per-joint activePose weights on bumps/light-medium hits + physical pre-recovery)
+			UpdateHybridBlend(a, a_actor, balancing, fallen, ke, dt);
+			// back to Skyrim's animation once it has caught itself and stood still (fallback when pre-recovery is off or arm severed)
 			a.calm = (balancing && !fallen && ke < 2.0f && a.sincePush > 1.0f && !a.knockQueued && a.burnUntil < 0.0f && a.shockUntil < 0.0f && a.chillUntil < 0.0f && a.reelUntil < 0.0f) ? a.calm + dt : 0.0f;
 			// lying still in Skyrim's ragdoll: let go, Skyrim gets up from this pose on its own
 			// (a corpse is held for good: it keeps moving in Delirium until it is really still, so the hold doesn't freeze a slide)
 			a.settled = (a.ragdolled && ke < (a.death ? 0.05f : 1.0f) && (!a.death || a.relaxed) && a.writheAt < 0.0f && a.writheUntil < 0.0f) ? a.settled + dt : 0.0f;
 			// not while Skyrim's own stagger still runs underneath (the flag itself is ours while held, body/hold.cpp): its clip would show in the fade (Delirium plays the stagger,
 			// Skyrim keeps only its gameplay: the interrupted attack and the staggered state)
-			if (autoRelease_ && a.calm > 1.5f && !a.blendingOut && !a.skyStagger) {
+			if (autoRelease_ && a.calm > 1.5f && !a.preRecovering && !a.blendingOut && !a.skyStagger) {
 				a.blendingOut = true;  // fade back into Skyrim's animation over kBlendOut, physics still running
 			}
 			if (a.blendingOut) {
@@ -1029,11 +1031,139 @@ namespace delirium
 				// the posture to hold follows the live animation: a guard stays up, a talking NPC keeps gesturing
 				// (not once ragdolled: then the "animation" is Skyrim's ragdoll, which is us)
 				RecordPose(a, a_actor, pos, rot);
+				SetIncomingPose(a, pos, rot);
 				StandingLegs(a, pos, rot);
 				SetZeroPose(a, pos, rot);
 			}
 			return;
 		}
+	}
+
+	void Engine::UpdateHybridBlend(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt)
+	{
+		if (!dl.nm_agent_set_joint_pose_weights) {
+			return;
+		}
+		auto clearBlend = [&]() {
+			if (a.hybridActive) {
+				dl.nm_agent_set_joint_pose_weights(a.agent, nullptr, 0, 0.0f);
+				a.hybridActive = false;
+			}
+			a.preRecovering = false;
+			a.preRecover = 0.0f;
+		};
+		const bool eligible = followAnimation_ && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && !a.heldDeath &&
+		                      a.flying == 0 && a.severed == 0 && a.burnUntil < 0.0f && a.shockUntil < 0.0f &&
+		                      a.chillUntil < 0.0f && a.reelUntil < 0.0f && a_balancing && !a_fallen;
+		if (!eligible) {
+			clearBlend();
+			return;
+		}
+		// While already blending out to Skyrim's animation, keep upper body physically aligned so PLANCK never snaps
+		if (a.blendingOut) {
+			if (preRecovery_) {
+				std::array<float, 20> w{};
+				for (std::size_t j = 6; j < 20; ++j) {
+					w[j] = 0.90f;
+				}
+				for (std::size_t j = 0; j < 6; ++j) {
+					w[j] = (a_ke < 1.5f) ? 0.30f : 0.0f;
+				}
+				dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, std::max(hybridStiff_, 12.5f));
+				a.hybridActive = true;
+			}
+			return;
+		}
+		// Phase 1: Physical activePose pre-recovery once upright balance stabilizes -> seamless zero-snap exit
+		const bool canPreRecover = preRecovery_ && autoRelease_ && !a.skyStagger && a.sincePush > 0.45f && a_ke < 3.0f;
+		if (canPreRecover) {
+			if (!a.preRecovering) {
+				a.preRecovering = true;
+				a.preRecover = 0.0f;
+				logger::info("{:08X}: pre-recovery: activePose upper body into Skyrim stance (KE {:.2f})", a_actor->GetFormID(), a_ke);
+			}
+			a.preRecover += a_dt;
+			const float t = std::clamp(a.preRecover / 0.50f, 0.0f, 1.0f);
+			const float s = t * t * (3.0f - 2.0f * t);
+			std::array<float, 20> w{};
+			for (std::size_t j = 6; j < 20; ++j) {
+				w[j] = 0.90f * s;
+			}
+			if (a_ke < 1.5f) {
+				for (std::size_t j = 0; j < 6; ++j) {
+					w[j] = 0.30f * s;
+				}
+			}
+			dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, std::max(hybridStiff_, 12.5f));
+			a.hybridActive = true;
+			const float poseErr = dl.nm_agent_pose_error ? dl.nm_agent_pose_error(a.agent, "ub") : 1.0f;
+			if (a_ke < 1.8f && a.preRecover >= 0.28f && (poseErr < 0.22f || a.preRecover >= 0.80f)) {
+				a.preRecovering = false;
+				a.preRecover = 0.0f;
+				a.blendingOut = true;
+				logger::info("{:08X}: standing recovery: aligned (KE {:.2f}, poseErr {:.2f} rad), blending out smoothly", a_actor->GetFormID(), a_ke, poseErr);
+			}
+			return;
+		}
+		a.preRecovering = false;
+		a.preRecover = 0.0f;
+
+		// Phase 2: Impulse-scaled & hit-zone-localized hybrid animation-physics blending during bumps / light / medium hits
+		if (!hybridBlend_ || (a.hybridImpulse <= 0.0f && !a.hybridLight)) {
+			clearBlend();
+			return;
+		}
+		float baseW = 0.0f;
+		if (a.hybridLight || a.hybridImpulse <= flinchBelow_) {
+			const float ramp = std::clamp(a.sincePush / 0.45f, 0.0f, 1.0f);
+			baseW = hybridLightWeight_ + (0.85f - hybridLightWeight_) * ramp;
+		} else if (a.hybridImpulse < hybridFullPhysPush_) {
+			const float span = std::max(hybridFullPhysPush_ - flinchBelow_, 1.0f);
+			const float frac = std::clamp(1.0f - (a.hybridImpulse - flinchBelow_) / span, 0.0f, 1.0f);
+			const float ramp = std::clamp((a.sincePush - 0.15f) / 0.50f, 0.0f, 1.0f);
+			baseW = std::clamp(hybridMedWeight_ * frac + 0.50f * ramp, 0.0f, 0.80f);
+		} else if (a.sincePush > 0.35f) {
+			// Heavy hit: pure physics on impact, gently starts regaining posture after 0.35 s
+			const float ramp = std::clamp((a.sincePush - 0.35f) / 0.60f, 0.0f, 1.0f);
+			baseW = 0.45f * ramp;
+		}
+		if (baseW <= 0.01f) {
+			clearBlend();
+			return;
+		}
+		// Legs (0..5) stay 0.0 so bodyBalance owns physical catch-stepping; upper body (6..19) blends toward animation
+		std::array<float, 20> w{};
+		for (std::size_t j = 6; j < 20; ++j) {
+			w[j] = baseW;
+		}
+		// Hit-zone localization: the struck limb/zone relaxes into pure physics recoil while unhit limbs hold posture
+		const float zoneDecay = 1.0f - std::clamp(a.sincePush / 0.40f, 0.0f, 1.0f);
+		const float hitScale = std::clamp(1.0f - hybridHitDrop_ * zoneDecay, 0.10f, 1.0f);
+		const int   hp = a.hybridHitPart;
+		if (hp >= 13 && hp <= 16) {
+			// Left arm (clavicle_L=12, shoulder_L=13, elbow_L=14, wrist_L=15)
+			for (std::size_t j = 12; j <= 15; ++j) {
+				w[j] *= hitScale;
+			}
+		} else if (hp >= 17 && hp <= 20) {
+			// Right arm (clavicle_R=16, shoulder_R=17, elbow_R=18, wrist_R=19)
+			for (std::size_t j = 16; j <= 19; ++j) {
+				w[j] *= hitScale;
+			}
+		} else if (hp == 11 || hp == 12) {
+			// Neck & head (neck_lower=10, neck_upper=11), mild give in upper spine (8..9)
+			w[10] *= hitScale * 0.6f;
+			w[11] *= hitScale * 0.6f;
+			w[8] *= 0.5f + 0.5f * hitScale;
+			w[9] *= 0.5f + 0.5f * hitScale;
+		} else if (hp >= 7 && hp <= 10) {
+			// Torso / chest (spine_0..3 = 6..9)
+			for (std::size_t j = 6; j <= 9; ++j) {
+				w[j] *= hitScale;
+			}
+		}
+		dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, hybridStiff_);
+		a.hybridActive = true;
 	}
 
 }

@@ -252,6 +252,13 @@ namespace delirium
 		}
 		how = fmt::format("[{}: {}] ", key, rule.text) + how;
 		Overlays(a, V3{ b.dir.x, b.dir.y, 0.0f });
+		a.hybridImpulse = (a.sincePush < 0.35f) ? std::max(a.hybridImpulse, push) : push;
+		a.hybridHitPart = part;
+		a.hybridLight = (b.type == kBlowBump) || (rule.base == "flinch") || (push < flinchBelow_);
+		if (a.preRecovering) {
+			a.preRecovering = false;
+			a.preRecover = 0.0f;
+		}
 		Reacting(a);
 		logger::info("{:08X}: {} in the {}{}: {}{}, push {:.0f} N s (wanted {:.0f}; {}) along {:.2f} {:.2f} {:.2f}{}{}", a_actor->GetFormID(), b.what,
 			rig_[static_cast<std::size_t>(part)].name, b.exact ? "" : " (no point: the chest)", how,

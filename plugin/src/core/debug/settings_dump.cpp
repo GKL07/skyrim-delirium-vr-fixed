@@ -39,6 +39,13 @@ namespace delirium
 		b("Ragdoll.bMatchMass", matchMass_);
 		b("Ragdoll.bMatchContact", matchContact_);
 		b("Ragdoll.bTurnAboutJoint", aboutJoint_);
+		b("Hybrid.bEnable", hybridBlend_);
+		f("Hybrid.fLightWeight", hybridLightWeight_);
+		f("Hybrid.fMediumWeight", hybridMedWeight_);
+		f("Hybrid.fFullPhysicsPush", hybridFullPhysPush_);
+		f("Hybrid.fHitZoneDrop", hybridHitDrop_);
+		f("Hybrid.fStiffness", hybridStiff_);
+		b("Hybrid.bPreRecovery", preRecovery_);
 		b("Creatures.bDraugr", draugr_);
 		b("Creatures.bSkeletons", skeletons_);
 		b("Creatures.bFalmer", falmer_);

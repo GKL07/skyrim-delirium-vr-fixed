@@ -297,6 +297,13 @@ namespace delirium
 			int                                vrComIdx{ -1 };
 			std::array<int, 21>                vrRefIdx{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 			std::vector<std::pair<int, RE::hkQsTransform>> vrInjected;
+			// Animation-driven hybrid blending (per-joint activePose weights + physical pre-recovery)
+			float                              hybridImpulse{};
+			int                                hybridHitPart{ -1 };
+			bool                               hybridLight{};
+			bool                               preRecovering{};
+			float                              preRecover{};
+			bool                               hybridActive{};
 			std::vector<RE::NiAVObject*>       nodeStack;
 		};
 
@@ -429,6 +436,8 @@ namespace delirium
 		// upright entry: each part's speed from her animation (now against last frame), so she goes in moving as she moved
 		void PartSpeeds(const Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot, std::array<V3, 21>& v, std::array<V3, 21>& w) const;
 		void  SetZeroPose(Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot);
+		void  SetIncomingPose(Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot);
+		void  UpdateHybridBlend(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt);
 		void WriteBones(Active& a_act);
 		// body/show.cpp: her meshes read the finished pose (Active::shown), not the bones while they are written
 		void Show(Active& a, RE::NiAVObject* a_root);
@@ -491,6 +500,14 @@ namespace delirium
 		float         friction_{ 0.25f }; // [Ragdoll] fJointFriction: Skyrim's joint friction while Delirium drives (1 = untouched)
 		bool          matchMass_{ true }; // [Ragdoll] bMatchMass: Skyrim's bodies weigh what Delirium's parts do while it drives
 		bool          matchContact_{ true }; // [Ragdoll] bMatchContact: and grip and bounce as Delirium's parts do
+		// [Hybrid] animation-driven hybrid blending (per-joint activePose targets + physical pre-recovery)
+		bool          hybridBlend_{ true };         // [Hybrid] bEnable
+		float         hybridLightWeight_{ 0.60f };  // [Hybrid] fLightWeight: upper-body anim weight on bumps & light hits
+		float         hybridMedWeight_{ 0.30f };    // [Hybrid] fMediumWeight: upper-body anim weight on medium hits
+		float         hybridFullPhysPush_{ 115.0f }; // [Hybrid] fFullPhysicsPush: push (N s) above which impact is 100% pure physics
+		float         hybridHitDrop_{ 0.75f };      // [Hybrid] fHitZoneDrop: fraction of anim weight dropped on the struck limb/zone
+		float         hybridStiff_{ 11.5f };        // [Hybrid] fStiffness: muscle stiffness tracking the live animation pose
+		bool          preRecovery_{ true };         // [Hybrid] bPreRecovery: physically muscle upper body back to Skyrim stance before blend-out
 		bool          noKillMoves_{ true };  // [Deaths] bNoKillMoves
 		bool          noKillCams_{ true };   // [Deaths] bNoKillCams
 		float         dyingHealth_{ 70.0f };  // [Deaths] fDyingHealth: the killing blow as a shot at this health (0: fatal, every muscle off in 0.5 s)
