@@ -93,6 +93,19 @@ namespace delirium
 			return std::isfinite(a.t.x) && std::isfinite(a.t.y) && std::isfinite(a.t.z) && std::abs(a.t.x) < 1e6f && std::abs(a.t.y) < 1e6f &&
 			       std::abs(a.t.z) < 1e6f;
 		}
+		// A child's collision layer. Called through the vtable: CommonLib declares GetCollisionFilterInfo (slot 4) as
+		// returning CFilter, and MSVC returns a class from a member function through a hidden pointer, so the call
+		// put a stack address where Havok reads the key (it returns a plain hkUint32 in eax) and every list shape faulted
+		// (dropping Whiterun fences, doors, market stalls, and composite ramps/stairs).
+		RE::COL_LAYER ChildLayer(const RE::hkpShapeContainer* a_c, RE::hkpShapeKey a_key)
+		{
+			using Fn = std::uint32_t (*)(const RE::hkpShapeContainer*, RE::hkpShapeKey);
+			const auto fn = (*reinterpret_cast<Fn* const*>(a_c))[4];
+			RE::CFilter f;
+			f.filter = fn(a_c, a_key);
+			return f.GetCollisionLayer();
+		}
+
 		bool ShapeOk(const RE::hkpShape* s)
 		{
 			return s && static_cast<std::uint32_t>(s->type) < static_cast<std::uint32_t>(Type::kTotal);
@@ -105,10 +118,14 @@ namespace delirium
 			case L::kStatic:
 			case L::kAnimStatic:
 			case L::kTransparent:
+			case L::kTransparentSmall:
+			case L::kTransparentSmallAnim:
 			case L::kTrees:
 			case L::kProps:
 			case L::kTerrain:
 			case L::kGround:
+			case L::kStairHelper:
+			case L::kCollisionBox:
 				return true;
 			default:
 				return false;
@@ -123,6 +140,8 @@ namespace delirium
 			std::size_t  maxTris{};
 			Tris&        out;
 			GatherStats& st;
+			std::vector<P>                            faceBuf;
+			std::vector<std::vector<RE::hkpShapeKey>> keyBufs;
 
 			bool Full() const { return out.Count() >= maxTris; }
 			bool Overlaps(P lo, P hi) const
@@ -235,7 +254,8 @@ namespace delirium
 				for (int k = 0; k < planes.size(); ++k) {
 					const P     nrm = Of(planes[k]);
 					const float d = planes[k].quad.m128_f32[3];
-					std::vector<P> face;
+					auto&       face = faceBuf;
+					face.clear();
 					for (const P& p : v) {
 						if (std::abs(Dot(nrm, p) + d) < eps) {
 							face.push_back(p);
@@ -268,16 +288,18 @@ namespace delirium
 			{
 				RE::hkpShapeBuffer buf;
 				auto               one = [&](RE::hkpShapeKey k) {
-                    // a list's children carry their own layers (a mesh's triangles carry materials)
-                    if (parent->type == Type::kList && !StaticLayer(c->GetCollisionFilterInfo(k).GetCollisionLayer()) &&
-                        c->GetCollisionFilterInfo(k).GetCollisionLayer() != RE::COL_LAYER::kUnidentified) {
-                        ++st.skippedLayer;
-                        return;
-                    }
-                    const auto* child = c->GetChildShape(k, buf);
-                    if (ShapeOk(child)) {
-                        Walk(child, x, depth + 1);
-                    }
+					// a list's children carry their own layers (a mesh's triangles carry materials)
+					if (parent->type == Type::kList) {
+						const auto layer = ChildLayer(c, k);
+						if (!StaticLayer(layer) && layer != RE::COL_LAYER::kUnidentified) {
+							++st.skippedLayer;
+							return;
+						}
+					}
+					const auto* child = c->GetChildShape(k, buf);
+					if (ShapeOk(child)) {
+						Walk(child, x, depth + 1);
+					}
 				};
 				if (keys) {
 					for (std::size_t i = 0; i < nkeys && !Full(); ++i) {
@@ -380,7 +402,14 @@ namespace delirium
 						RE::hkAabb q;
 						q.min = Hk(lo);
 						q.max = Hk(hi);
-						std::vector<RE::hkpShapeKey> keys(16384);
+						const auto dIdx = static_cast<std::size_t>(std::max(depth, 0));
+						if (keyBufs.size() <= dIdx) {
+							keyBufs.resize(dIdx + 1);
+						}
+						auto& keys = keyBufs[dIdx];
+						if (keys.size() < 16384) {
+							keys.resize(16384);
+						}
 						const auto n = bv->QueryAabbImpl(q, keys.data(), static_cast<std::int32_t>(keys.size()));
 						Children(c, s, x, depth, keys.data(), std::min<std::size_t>(n, keys.size()));
 						return;
@@ -433,12 +462,20 @@ namespace delirium
 		if (!(s > 0)) {
 			return false;
 		}
-		const P c{ a_center.x * s, a_center.y * s, a_center.z * s };
-		const float r = a_radius * s, h = a_height * s;
-		Gather g{ c - P{ r, r, h }, c + P{ r, r, h }, P{ a_origin.x * s, a_origin.y * s, a_origin.z * s }, kUnit / s, a_maxTris, a_out, a_stats };
+		const P           c{ a_center.x * s, a_center.y * s, a_center.z * s };
+		const float       r = a_radius * s, h = a_height * s;
+		const std::size_t pre = std::min<std::size_t>(a_maxTris, 4096);
+		if (a_out.pos.capacity() < pre * 9) {
+			a_out.pos.reserve(pre * 9);
+		}
+		if (a_out.idx.capacity() < pre * 3) {
+			a_out.idx.reserve(pre * 3);
+		}
+		Gather g{ c - P{ r, r, h }, c + P{ r, r, h }, P{ a_origin.x * s, a_origin.y * s, a_origin.z * s }, kUnit / s, a_maxTris, a_out, a_stats, {}, {} };
 
 		RE::BSReadLockGuard lock(bhk->worldLock);
 		Collector           col;
+		col.found.reserve(256);
 		RE::hkAabb          box;
 		box.min = Hk(g.qmin);
 		box.max = Hk(g.qmax);
@@ -465,7 +502,11 @@ namespace delirium
 			}
 			++a_stats.bodies;
 			if (!WalkGuarded(&g, cd->shape, &x)) {
-				a_stats.unknown += " crash";
+				const auto* ref = RE::TESHavokUtilities::FindCollidableRef(*cd);
+				const auto* base = ref ? ref->GetBaseObject() : nullptr;
+				a_stats.unknown += fmt::format(" crash[ref {:08X} base {:08X} '{}' layer {} shape type {}]", ref ? ref->GetFormID() : 0,
+					base ? base->GetFormID() : 0, base ? base->GetName() : "", static_cast<int>(cd->GetCollisionLayer()),
+					cd->shape ? static_cast<int>(cd->shape->type) : 0);
 			}
 			if (g.Full()) {
 				break;

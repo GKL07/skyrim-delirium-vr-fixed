@@ -833,6 +833,20 @@ namespace delirium
 		RE::NiPoint3 want = a.origin + RE::NiPoint3(p[0], p[1], 0) / kUnit;
 		const auto   cur = a_actor->GetPosition();
 		want.z = cur.z;
+		// Track walkable ramps and stairs vertically so FollowActor doesn't shove the character controller
+		// horizontally into an ascending ramp or leave it floating above a descending ramp.
+		{
+			const float from[3]{ p[0], p[1], p[2] + 0.25f };
+			const float down[3]{ 0.0f, 0.0f, -1.0f };
+			float       dist = 0.0f, n[3]{};
+			if (dl.nm_world_raycast(a.world, from, down, 2.5f, &dist, n) > 0 && n[2] > 0.65f) {
+				const float groundZ = from[2] - dist;
+				const float targetZ = a.origin.z + groundZ / kUnit;
+				if (std::isfinite(targetZ) && std::abs(targetZ - cur.z) < 90.0f) {
+					want.z = cur.z + std::clamp(targetZ - cur.z, -20.0f, 20.0f);
+				}
+			}
+		}
 		// every frame, however small: a threshold moves her every other frame in 7-unit snaps, and bone physics
 		// (CBPC, SMP) that works relative to the actor sees that as a shake
 		if ((want - cur).Length() < 0.01f) {
@@ -844,12 +858,14 @@ namespace delirium
 					// PLANCK hooks virtual Actor::SetPosition (Character vtable 0xA9) and calls
 					// AddTemporaryIgnoredActor(act, 2.5..5.0 s), stripping the NPC's active ragdoll from Havok
 					// and blocking all VR hand collisions, HIGGS grabs, and PLANCK melee/punch hits.
-					// Move the character controller and base TESObjectREFR position directly instead.
+					// Move the character controller and base TESObjectREFR position directly instead,
+					// preserving the controller's exact Z offset relative to act->GetPosition().z.
 					if (auto* cc = act->GetCharController()) {
 						RE::hkVector4 curHk;
 						cc->GetPositionImpl(curHk, true);
 						const float   hkScale = RE::bhkWorld::GetWorldScale();
-						RE::hkVector4 wantHk(want.x * hkScale, want.y * hkScale, curHk.quad.m128_f32[2], 0.0f);
+						const float   actualDz = want.z - act->GetPosition().z;
+						RE::hkVector4 wantHk(want.x * hkScale, want.y * hkScale, curHk.quad.m128_f32[2] + actualDz * hkScale, 0.0f);
 						cc->SetPositionImpl(wantHk, true, false);
 					}
 					act->TESObjectREFR::SetPosition(want);
