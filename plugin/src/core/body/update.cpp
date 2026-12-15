@@ -293,7 +293,7 @@ namespace delirium
 			// so visual mesh, rigid weapons/bows/quivers, hitboxes, and VR hands stay 100% locked together.
 			// If PLANCK temporarily strips the ragdoll (e.g. Skyrim called Actor::SetPosition or PLANCK warped them)
 			// or stops driving while upright, release cleanly instead of falling back to visual-only Show().
-			if (a.vrExpectPlanck && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death) {
+			if (a.vrExpectPlanck && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && !a_actor->IsInRagdollState()) {
 				if (a.vrPlanckLost) {
 					Release(i, "PLANCK active ragdoll left Havok world");
 					return;
@@ -867,7 +867,7 @@ namespace delirium
 			// in the Havok world): PLANCK's postPhysics pose copy writes the simulated Havok ragdoll pose straight
 			// into the skeleton. Keep ShownPose off from frame 0 onward so visual mesh, hitboxes, rigid weapons,
 			// bows/quivers, hair, and FSMP robes stay 100% locked together.
-			if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death) {
+			if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && !a_actor->IsInRagdollState()) {
 				Unshow(a);
 				return;
 			}

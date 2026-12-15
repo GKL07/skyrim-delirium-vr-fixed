@@ -100,9 +100,9 @@ namespace delirium
 	bool Engine::TorqueMode(const Active& a) const
 	{
 		// F7: Delirium leads the first 0.15 s (the push is Delirium's), then follows. Dead on her feet (pinned) it leads
-		// until she is down: Skyrim's ragdoll goes exactly where Delirium's stumble takes it. Fatally dismembered corpses
-		// skip lead-in immediately so Dismembering Framework's detached/scaled parts never run visual Show() or velocity steering.
-		return a.ragdolled && !a.pinned && (a.takeover || (a.severed & kFatalSeverMask) != 0 || a.age - a.ragdollAge >= 0.15f);
+		// until she is down: Skyrim's ragdoll goes exactly where Delirium's stumble takes it. Any dismembered corpse
+		// skips lead-in immediately so Dismembering Framework's detached/scaled parts never run visual Show() or velocity steering.
+		return a.ragdolled && !a.pinned && (a.takeover || a.severed != 0 || a.age - a.ragdollAge >= 0.15f);
 	}
 
 	// which of Skyrim's bodies each Delirium part's drive lands on: the body it gives its rotation to, else its position,

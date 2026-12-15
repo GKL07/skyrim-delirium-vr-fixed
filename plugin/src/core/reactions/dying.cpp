@@ -96,7 +96,9 @@ namespace delirium
 	void Engine::HandleDismemberment(Active& a, RE::Actor* a_actor)
 	{
 		const std::uint32_t prev = a.severed;
-		const std::uint32_t cur = ScanSevered(a, a_actor);
+		// Latch severed parts monotonically: once DF severs a limb, a subsequent ragdoll pose copy can
+		// briefly reset bone local.scale to 1.0, which must never clear a.severed or re-enable Show().
+		const std::uint32_t cur = prev | ScanSevered(a, a_actor);
 		a.severed = cur;
 		const bool fatal = (cur & kFatalSeverMask) != 0;
 		if (cur != prev) {
@@ -108,11 +110,14 @@ namespace delirium
 		if (!a.death) {
 			return;
 		}
-		if (fatal && (a.pinned || (cur & kFatalSeverMask) != (prev & kFatalSeverMask))) {
+		// Unpin on ANY dismemberment (including severed hands/arms) so visual-only Show() and DriveToTargets
+		// stop immediately and Dismembering Framework owns the stump meshes + bone-scale hiding cleanly.
+		if (cur != 0 && a.pinned) {
 			a.collapseAt = -1.0f;
-			if (a.pinned) {
-				Unpin(a, "dismembered");
-			}
+			Unpin(a, "dismembered");
+		}
+		if (fatal && (cur & kFatalSeverMask) != (prev & kFatalSeverMask)) {
+			a.collapseAt = -1.0f;
 			a.writhe = false;
 			a.writhing = false;
 			a.relaxed = true;
@@ -243,9 +248,9 @@ namespace delirium
 				}
 			}
 			if (act) {
-				// down, thrown, dying or fatally dismembered already: she dies as it plays (update.cpp), without pinning upright
-				act->severed = ScanSevered(*act, a_actor);
-				pin = !(act->knockQueued || act->death || act->flying > 0 || act->takeover || act->pinned || (act->severed & kFatalSeverMask));
+				// down, thrown, dying or dismembered already: she dies as it plays (update.cpp), without pinning upright
+				act->severed |= ScanSevered(*act, a_actor);
+				pin = !(act->knockQueued || act->death || act->flying > 0 || act->takeover || act->pinned || act->severed != 0);
 			} else {
 				// people on their feet only: one already in a ragdoll, killmove or decapitated dies at once
 				if (!Eligible(a_actor, "killing blow", false)) {
@@ -260,8 +265,8 @@ namespace delirium
 					return false;
 				}
 				act = active_.back().get();
-				act->severed = ScanSevered(*act, a_actor);
-				if (act->severed & kFatalSeverMask) {
+				act->severed |= ScanSevered(*act, a_actor);
+				if (act->severed != 0) {
 					pin = false;
 				}
 			}
