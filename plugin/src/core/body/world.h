@@ -12,6 +12,7 @@ namespace delirium::world
 		std::vector<RE::NiPoint3> at, vel;    // each body's centre of mass and its velocity
 	};
 	[[nodiscard]] Sample Bodies(RE::Actor* a_actor);
+	[[nodiscard]] bool   HasBodiesInWorld(RE::Actor* a_actor);
 
 	// one of those bodies as a capsule (its own shape if it is one, else its bounds down their longest side), Havok metres
 	struct Capsule

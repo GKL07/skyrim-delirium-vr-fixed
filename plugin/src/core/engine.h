@@ -288,6 +288,8 @@ namespace delirium
 			// VR + PLANCK upright cooperation: Delirium injects its pose into hkbGeneratorOutput before PLANCK's driveToPose,
 			// so PLANCK drives the Havok ragdoll to Delirium's pose with full hand collision, HIGGS grab, and hitbox sync
 			bool                               vrPlanckDriven{};
+			bool                               vrExpectPlanck{};
+			bool                               vrPlanckLost{};
 			float                              vrPlanckAge{ -10.0f };
 			bool                               vrLoggedPlanck{};
 			bool                               vrLoggedPlanckFail{};
@@ -298,7 +300,7 @@ namespace delirium
 			std::vector<RE::NiAVObject*>       nodeStack;
 		};
 
-		bool Activate(RE::Actor* a_actor, bool a_takeover = false, bool a_death = false);
+		bool Activate(RE::Actor* a_actor, bool a_takeover = false, bool a_death = false, bool a_forDeath = false);
 		void TryTakeOver(RE::Actor* a_actor, bool a_dead);  // in Skyrim's ragdoll (or death ragdoll): Delirium takes the body over (or skips it)
 		void ForgetSkip(RE::Actor* a_actor);   // out of Skyrim's ragdoll: may be taken over next time
 		void InheritVelocity(Active& a);

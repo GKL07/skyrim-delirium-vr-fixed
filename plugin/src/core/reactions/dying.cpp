@@ -205,7 +205,7 @@ namespace delirium
 			}
 		}
 		if (!act) {
-			if (!Activate(a_actor, false)) {
+			if (!Activate(a_actor, false, false, true)) {
 				logger::info("{:08X}: dying on her feet: Delirium can't take her, dies now", a_actor->GetFormID());
 				it->second.at -= std::chrono::seconds(60);
 				return;
@@ -255,7 +255,7 @@ namespace delirium
 					logger::info("{:08X}: killing blow in a ragdoll, killmove or decapitated: dies at once", id);
 					return false;
 				}
-				if (!Activate(a_actor, false)) {
+				if (!Activate(a_actor, false, false, true)) {
 					logger::info("{:08X}: killing blow: Delirium can't take her, Skyrim's own death", id);
 					return false;
 				}

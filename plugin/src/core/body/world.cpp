@@ -80,6 +80,23 @@ namespace delirium::world
 		return s;
 	}
 
+	bool HasBodiesInWorld(RE::Actor* a_actor)
+	{
+		bool found = false;
+		ForGraphs(a_actor, [&](RE::BShkbAnimationGraph& g) {
+			if (found) {
+				return;
+			}
+			for (auto* b : g.characterInstance.ragdollDriver->ragdoll->rigidBodies) {
+				if (b && b->world) {
+					found = true;
+					return;
+				}
+			}
+		});
+		return found;
+	}
+
 	std::vector<Capsule> Capsules(RE::Actor* a_actor)
 	{
 		std::vector<Capsule> out;

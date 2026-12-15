@@ -100,8 +100,9 @@ namespace delirium
 	bool Engine::TorqueMode(const Active& a) const
 	{
 		// F7: Delirium leads the first 0.15 s (the push is Delirium's), then follows. Dead on her feet (pinned) it leads
-		// until she is down: Skyrim's ragdoll goes exactly where Delirium's stumble takes it
-		return a.ragdolled && !a.pinned && (a.takeover || a.age - a.ragdollAge >= 0.15f);
+		// until she is down: Skyrim's ragdoll goes exactly where Delirium's stumble takes it. Fatally dismembered corpses
+		// skip lead-in immediately so Dismembering Framework's detached/scaled parts never run visual Show() or velocity steering.
+		return a.ragdolled && !a.pinned && (a.takeover || (a.severed & kFatalSeverMask) != 0 || a.age - a.ragdollAge >= 0.15f);
 	}
 
 	// which of Skyrim's bodies each Delirium part's drive lands on: the body it gives its rotation to, else its position,
@@ -347,6 +348,10 @@ namespace delirium
 		a.speedCap = -1.0f;
 		for (std::size_t k = 0; k < n; ++k) {
 			auto& b = a.sky.bodies[k];
+			if (b.part >= 0 && b.part < 21 && (a.severed & (1u << b.part))) {
+				b.hasTarget = false;
+				continue;
+			}
 			auto& mo = b.body->motion;
 			V3    v = dv[k];
 			if (const float l = len(v); l > 3.0f) {
@@ -720,7 +725,7 @@ namespace delirium
 			// VR hands/weapons/HIGGS grabs, and 1:1 visual/hitbox sync). Check a_driver->ragdoll->rigidBodies directly
 			// instead of a.sky.InWorld() so this works on frame 0 before LinkSkyrim() populates a.sky.bodies.
 			bool ragdollInWorld = false;
-			if (!a.ragdolled && !a.knockQueued && !a_actor->IsInRagdollState() && vrmods::Planck() && a_driver->ragdoll) {
+			if (!a.ragdolled && !a.knockQueued && !a.pinned && !a.death && !a_actor->IsInRagdollState() && vrmods::Planck() && a_driver->ragdoll) {
 				for (auto* b : a_driver->ragdoll->rigidBodies) {
 					if (b && b->world) {
 						ragdollInWorld = true;
@@ -735,14 +740,20 @@ namespace delirium
 						return;
 					}
 					a.vrPlanckDriven = false;
+					if (a.vrExpectPlanck) {
+						a.vrPlanckLost = true;
+					}
 				} else if (a.vrPlanckDriven) {
 					return;
 				}
 			} else {
-				if (a.vrPlanckDriven && !a.knockQueued && !a.ragdolled && !a.vrLoggedPlanckFail) {
-					a.vrLoggedPlanckFail = true;
-					logger::warn("{:08X}: PLANCK active ragdoll left Havok world while upright at age {:.2f} s (inRagdoll {})",
-						a_actor->GetFormID(), a.age, a_actor->IsInRagdollState());
+				if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && !a_actor->IsInRagdollState()) {
+					if (!a.vrLoggedPlanckFail) {
+						a.vrLoggedPlanckFail = true;
+						logger::warn("{:08X}: PLANCK active ragdoll left Havok world while upright at age {:.2f} s (inRagdoll {})",
+							a_actor->GetFormID(), a.age, a_actor->IsInRagdollState());
+					}
+					a.vrPlanckLost = true;
 				}
 				a.vrPlanckDriven = false;
 			}

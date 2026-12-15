@@ -1,6 +1,7 @@
 // Taking an NPC into Delirium and letting her go: her body, world collision, Skyrim's ragdoll taken over
 // and its velocities, her pose as Delirium's parts.
 #include "shared.h"
+#include "world.h"
 
 namespace delirium
 {
@@ -29,7 +30,7 @@ namespace delirium
 		}
 	}
 
-	bool Engine::Activate(RE::Actor* a_actor, bool a_takeover, bool a_death)
+	bool Engine::Activate(RE::Actor* a_actor, bool a_takeover, bool a_death, bool a_forDeath)
 	{
 		if (vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
 			logger::info("{:08X}: held by HIGGS (or just let go), left alone", a_actor->GetFormID());
@@ -39,8 +40,26 @@ namespace delirium
 		if (!root) {
 			return false;
 		}
+		bool expectPlanck = false;
+		if (!a_takeover && !a_death && !a_forDeath && !a_actor->IsInRagdollState() && vrmods::Planck()) {
+			bool nearPlayer = true;
+			if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
+				// PLANCK's default activeRagdollStartDistance is 50 m; require PLANCK's ragdoll within 45 m so
+				// nearby upright NPCs never fall back to visual-only Show() (which desyncs weapons/hitboxes/VR hands).
+				nearPlayer = (a_actor->GetPosition() - pc->GetPosition()).Length() * kUnit < 45.0f;
+			}
+			if (nearPlayer) {
+				if (!world::HasBodiesInWorld(a_actor)) {
+					logger::info("{:08X} '{}': upright activation skipped (PLANCK active ragdoll not in Havok world)",
+						a_actor->GetFormID(), a_actor->GetName());
+					return false;
+				}
+				expectPlanck = true;
+			}
+		}
 		HookUpdate3D(a_actor);
 		auto act = std::make_unique<Active>();
+		act->vrExpectPlanck = expectPlanck;
 		act->actor = a_actor->GetHandle();
 		act->origin = a_actor->GetPosition();
 		act->root.reset(root);

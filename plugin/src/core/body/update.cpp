@@ -84,7 +84,7 @@ namespace delirium
 				// Upright: when PLANCK drives the active ragdoll, ShownPose is off and Skyrim owns the root cleanly.
 				// Otherwise, shift ShownPose rigidly with the new root so skinned meshes stay locked to live bones,
 				// rigid weapons, hair, and FSMP robes.
-				if (!a.vrPlanckDriven) {
+				if (!a.vrPlanckDriven && !a.vrExpectPlanck) {
 					const RE::NiTransform newTop = top->parent ? (top->parent->world * top->local) : top->local;
 					ShiftShown(a, newTop, false);
 				}
@@ -275,6 +275,24 @@ namespace delirium
 			++a.calls;
 			a.dtSum += a_delta;
 			a.age += dt;
+			// VR with PLANCK: upright living NPCs near the player must stay driven by PLANCK's active ragdoll
+			// so visual mesh, rigid weapons/bows/quivers, hitboxes, and VR hands stay 100% locked together.
+			// If PLANCK temporarily strips the ragdoll (e.g. Skyrim called Actor::SetPosition or PLANCK warped them)
+			// or stops driving while upright, release cleanly instead of falling back to visual-only Show().
+			if (a.vrExpectPlanck && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death) {
+				if (a.vrPlanckLost) {
+					Release(i, "PLANCK active ragdoll left Havok world");
+					return;
+				}
+				if (!a.vrPlanckDriven && a.age > 0.20f) {
+					Release(i, "PLANCK active ragdoll did not engage");
+					return;
+				}
+				if (a.vrPlanckDriven && (a.age - a.vrPlanckAge) > 0.20f) {
+					Release(i, "PLANCK active ragdoll stopped driving");
+					return;
+				}
+			}
 			if (a.death) {
 				a.deadFor += dt;
 			}
@@ -716,7 +734,7 @@ namespace delirium
 					logger::info("  age {:.3f}: the last frame had no pose copy", a.age);
 				}
 				AfterPose(a_actor, false);
-			} else if (!a.knockQueued && !a.vrPlanckDriven && !vrmods::HiggsHolds(a_actor) && a.copies == 0) {
+			} else if (!a.knockQueued && !a.vrPlanckDriven && !a.vrExpectPlanck && !vrmods::HiggsHolds(a_actor) && a.copies == 0) {
 				// upright, Skyrim skipped its pose copy this frame (its animation update ran without one): the bones
 				// would hold last frame's pose and the body stutters, so ours go on here
 				++a.filled;
@@ -829,11 +847,11 @@ namespace delirium
 				Unshow(a);
 				return;
 			}
-			// Upright NPC driven through PLANCK's active ragdoll (InjectPlanckPose ran in DriveToPose):
-			// PLANCK's postPhysics pose copy writes the simulated Havok ragdoll pose (Delirium's pose + live VR
-			// hand/weapon collisions) straight into the skeleton. Keep ShownPose off on both pre- and post-physics
-			// pose copies so visual mesh, hitboxes, rigid weapons, hair, and FSMP robes stay 100% locked together.
-			if (a.vrPlanckDriven && !a.knockQueued && !a.ragdolled && (a.age - a.vrPlanckAge) < 0.15f) {
+			// Upright NPC driven through PLANCK's active ragdoll (or awaiting first DriveToPose with PLANCK verified
+			// in the Havok world): PLANCK's postPhysics pose copy writes the simulated Havok ragdoll pose straight
+			// into the skeleton. Keep ShownPose off from frame 0 onward so visual mesh, hitboxes, rigid weapons,
+			// bows/quivers, hair, and FSMP robes stay 100% locked together.
+			if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death) {
 				Unshow(a);
 				return;
 			}
