@@ -415,6 +415,8 @@ namespace delirium
 		void WatchFall(RE::Actor* a_actor);         // reactions/falls.cpp: every NPC not in Delirium, each frame
 		bool LedgeLanded(const Active& a) const;    // her own drop is over
 		int  NearestPart(const Active& a, const float* a_at) const;  // the part closest to a point (Delirium's frame)
+		// local floor height (m, Delirium's frame) under a_at via world raycast, falling back to the lowest foot
+		float GroundZ(const Active& a, const float* a_at) const;
 		float BodyVelocities(const Active& a, std::array<V3, 21>& v, std::array<V3, 21>& w, std::array<bool, 21>& have) const;
 		void  SyncFromSkyrim(Active& a);
 		bool  TorqueMode(const Active& a) const;

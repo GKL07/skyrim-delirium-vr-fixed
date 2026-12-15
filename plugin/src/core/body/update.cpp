@@ -65,6 +65,20 @@ namespace delirium
 		}
 	}
 
+	float Engine::GroundZ(const Active& a, const float* a_at) const
+	{
+		const float from[3]{ a_at[0], a_at[1], a_at[2] + 0.3f };
+		const float down[3]{ 0.0f, 0.0f, -1.0f };
+		float       dist = 0.0f, n[3]{};
+		if (dl.nm_world_raycast(a.world, from, down, 4.0f, &dist, n) > 0) {
+			return from[2] - dist;
+		}
+		float fl[3]{}, fr[3]{}, q[4]{};
+		dl.nm_agent_get_part_transform(a.agent, 3, fl, q);
+		dl.nm_agent_get_part_transform(a.agent, 6, fr, q);
+		return std::min(fl[2], fr[2]) - 0.05f;
+	}
+
 	void Engine::AfterRootMove(RE::Actor* a_actor)
 	{
 		if (vrmods::HiggsHolds(a_actor)) {
@@ -592,7 +606,7 @@ namespace delirium
 			if (a.flying > 0 && (!a.knockQueued || a.takeover)) {
 				float hp[3]{}, hq[4]{};
 				dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
-				landed = a.ledgeFall ? LedgeLanded(a) : (a.flying == 2 && a.age - a.flyAt > 0.5f && hp[2] < 0.6f) || a.age - a.flyAt > 3.0f;
+				landed = a.ledgeFall ? LedgeLanded(a) : (a.flying == 2 && a.age - a.flyAt > 0.5f && hp[2] - GroundZ(a, hp) < 0.6f) || a.age - a.flyAt > 3.0f;
 				if (landed) {
 					logger::info("{:08X}: landed after {:.2f} s (head at {:.2f} m)", a_actor->GetFormID(), a.age - a.flyAt, hp[2]);
 					if (a.knockQueued) {
@@ -607,12 +621,14 @@ namespace delirium
 			// thrown: only the landing counts (her balance stopped in the air on purpose)
 			a.offBalance = a.wasBalancing && !balancing ? a.offBalance + dt : 0.0f;
 			// on her feet still (the flag can come on the moment a hard hit lands): only once her head is going down
+			// relative to local ground (GroundZ), so NPCs pushed uphill/up stairs still fall cleanly into ragdoll
 			float hd[3]{}, hdq[4]{};
 			dl.nm_agent_get_part_transform(a.agent, kHead, hd, hdq);
+			const bool headLow = (hd[2] - GroundZ(a, hd) < 1.0f) || (fallen && a.offBalance > 1.0f);
 			if (a.pinned) {
 				// dead on her feet: down (as Delirium calls it upright, below), or her time is up: Delirium follows Skyrim's
 				// ragdoll from here, and she dies in Delirium as she lies (the dying plan after a held death)
-				const bool down = (fallen || a.offBalance > 0.25f) && hd[2] < 1.0f;
+				const bool down = (fallen || a.offBalance > 0.25f) && headLow;
 				if (down || a.age >= a.pinUntil) {
 					Unpin(a, down ? "she is down" : "her time is up");
 					if (a.death) {
@@ -622,7 +638,7 @@ namespace delirium
 					}
 				}
 			}
-			if (!a.knockQueued && (a.flying > 0 ? landed : ((fallen || a.offBalance > 0.25f) && hd[2] < 1.0f))) {
+			if (!a.knockQueued && (a.flying > 0 ? landed : ((fallen || a.offBalance > 0.25f) && headLow))) {
 				logger::info("{:08X}: down after {:.2f} s: {}", a_actor->GetFormID(), a.age,
 					a.flying > 0 ? "landed" : fallen ? "Delirium says she fell" : "balance lost for 0.25 s");
 				// balance lost: hand the actor to Skyrim's own ragdoll state now, while our pose is still close to the
