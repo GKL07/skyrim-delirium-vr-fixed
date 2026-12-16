@@ -626,7 +626,7 @@ namespace delirium
 		float         blastUp_{ 0.25f };        // [Explosions] fUp: the push's upward part (0 flat, 1 straight up)
 		float         flySpeed_{ 3.0f };        // [Explosions] fFlySpeed: m/s she is thrown at, at the centre for fDamageRef damage
 		bool          highFalls_{ true };       // [Falls] bHighFall: an NPC dropping off a ledge falls in Delirium
-		float         highFallDrop_{ 3.0f };    // [Falls] fHighFallDrop: from this many m of drop
+		float         highFallDrop_{ 1.15f };   // [Falls] fHighFallDrop: from this many m of drop
 		std::vector<RE::FormID> noFallBody_;    // NPCs a ledge fall couldn't take (no body for the skeleton)
 		float         highFallAt_{ 4.5f };      // [Explosions] fHighFallAt: from this m/s she is thrown far: Delirium's highFall
 		float         tumble_{ 10.0f };         // [Explosions] fTumble: N s at the head per m/s thrown: she tumbles

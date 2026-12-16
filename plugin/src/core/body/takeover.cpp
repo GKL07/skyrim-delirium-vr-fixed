@@ -228,9 +228,9 @@ namespace delirium
 			}
 			tris = static_cast<std::size_t>(std::max(0, dl.nm_world_triangle_count(a.world)));
 			if (a_quiet) {
-				// the new world is empty but for what was gathered: the flat floor of the first one goes in again (seen:
-				// 0 triangles re-gathered, she fell 20 m through the floor in Delirium's physics)
-				const bool floor = a.flatFloor || tris == 0;
+				// Only add a fallback floor if Skyrim returned literally 0 triangles (prevents spawning an
+				// invisible 200 m flat skywalk extending past cliff/ledge edges when real collision exists).
+				const bool floor = tris == 0;
 				if (floor) {
 					dl.nm_world_add_floor(a.world, 0, 0, 0, 100.0f);
 				}
@@ -238,20 +238,29 @@ namespace delirium
 				logger::info("  world re-gathered around the body ({:.1f} ms): {} triangles{}", ms, tris, floor ? ", flat floor kept" : "");
 				return;
 			}
-			// what is under the pelvis, and which way it faces (a downward face = triangles wound inside out)
-			const float from[3]{ 0, 0, 1.0f }, down[3]{ 0, 0, -1.0f };
+			// what is under the pelvis, and which way it faces (also check a small ring for cliff/bridge lips)
+			const float down[3]{ 0, 0, -1.0f };
 			float       dist = 0, n[3]{};
-			ground = tris > 0 && dl.nm_world_raycast(a.world, from, down, 6.0f, &dist, n) > 0;
+			static constexpr float kRing[5][2]{ { 0.0f, 0.0f }, { 0.45f, 0.0f }, { -0.45f, 0.0f }, { 0.0f, 0.45f }, { 0.0f, -0.45f } };
+			if (tris > 0) {
+				for (const auto& o : kRing) {
+					const float from[3]{ o[0], o[1], 1.0f };
+					if (dl.nm_world_raycast(a.world, from, down, 6.0f, &dist, n) > 0) {
+						ground = true;
+						break;
+					}
+				}
+			}
 			const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			logger::info("world: {} ({:.1f} ms): {} bodies, {} shapes, {} triangles kept ({} mesh tris, {} boxes, {} hulls, {} boxed, {} culled, {} over cap, {} other layers){}{}",
 				ok ? "Skyrim collision" : "no Havok world", ms, st.bodies, st.shapes, tris, st.triangles, st.boxes, st.hulls, st.fallbacks, st.culled,
 				st.capped, st.skippedLayer, ground ? fmt::format("; ground {:.2} m below the feet+1m, normal {:.2} {:.2} {:.2}", dist, n[0], n[1], n[2]) : "; no ground under the pelvis",
 				st.unknown.empty() ? "" : "; boxed:" + st.unknown);
 		}
-		if (!ground && !(a_actor->IsInRagdollState() && tris > 200)) {
+		if (tris == 0) {
 			a.flatFloor = true;
 			dl.nm_world_add_floor(a.world, 0, 0, 0, 100.0f);
-			logger::info("world: flat floor at the feet");
+			logger::info("world: flat floor at the feet (empty collision)");
 		}
 	}
 

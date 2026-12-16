@@ -345,21 +345,30 @@ namespace delirium
 			return;
 		}
 
-		// 4b. Drop-off / cliff / bridge edge ahead -> teeter
-		if (pp[2] - footZ < 1.3f) {
-			const float ahead[3]{ pp[0] + dir[0] * 0.70f, pp[1] + dir[1] * 0.70f, pp[2] + 0.15f };
-			float       aDist = 0.0f, aN[3]{};
-			const bool  aHit = dl.nm_world_raycast(a.world, ahead, down, 3.2f, &aDist, aN) > 0;
-			if (!aHit || (ahead[2] - aDist) < footZ - 1.5f) {
+		// 4b. Drop-off / cliff / bridge edge ahead (works whether stumbling forward or backward) -> teeter
+		if (pp[2] - footZ < 1.35f) {
+			bool  dropAhead = false;
+			float edgeDist = 0.45f;
+			for (const float probeD : { 0.55f, 0.85f }) {
+				const float ahead[3]{ pp[0] + dir[0] * probeD, pp[1] + dir[1] * probeD, pp[2] + 0.15f };
+				float       aDist = 0.0f, aN[3]{};
+				const bool  aHit = dl.nm_world_raycast(a.world, ahead, down, 3.2f, &aDist, aN) > 0;
+				if (!aHit || (ahead[2] - aDist) < footZ - 1.0f) {
+					dropAhead = true;
+					edgeDist = probeD * 0.65f;
+					break;
+				}
+			}
+			if (dropAhead) {
 				const float sx = -dir[1] * 0.6f, sy = dir[0] * 0.6f;
-				const float ex = pp[0] + dir[0] * 0.45f, ey = pp[1] + dir[1] * 0.45f;
+				const float ex = pp[0] + dir[0] * edgeDist, ey = pp[1] + dir[1] * edgeDist;
 				const float eL[3]{ ex + sx, ey + sy, footZ };
 				const float eR[3]{ ex - sx, ey - sy, footZ };
 				dl.nm_msg_begin(a.agent, "teeter");
 				dl.nm_msg_set_bool(a.agent, "start", 1);
 				dl.nm_msg_set_vec3(a.agent, "edgeLeft", eL);
 				dl.nm_msg_set_vec3(a.agent, "edgeRight", eR);
-				dl.nm_msg_set_float(a.agent, "reactDistance", 0.6f);
+				dl.nm_msg_set_float(a.agent, "reactDistance", 0.65f);
 				dl.nm_msg_set_bool(a.agent, "useHeadLook", 1);
 				dl.nm_msg_set_bool(a.agent, "callHighFall", 1);
 				dl.nm_msg_set_bool(a.agent, "leanAway", 1);

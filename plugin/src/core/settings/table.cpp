@@ -241,7 +241,7 @@ namespace delirium
 			// [Falls]
 			B("Falls", "bHighFall", highFalls_, true, Reactions, P, "Ledge falls",
 				"An NPC who drops off a ledge falls in Delirium (arms out, legs ready, landing into a ragdoll and Skyrim's get-up). Skyrim's fall damage is unchanged"),
-			F("Falls", "fHighFallDrop", highFallDrop_, 3.0, Min(0.5), Strength, P | D, "Ledge fall from", "Metres of drop before the NPC's fall is Delirium's"),
+			F("Falls", "fHighFallDrop", highFallDrop_, 1.15, Min(0.5), Strength, P | D, "Ledge fall from", "Metres of drop before the NPC's fall is Delirium's"),
 
 			// [Down]
 			F("Down", "fWritheTime", writheTime_, 1.0, Min(0.0), Timing, P, "Writhe", "Knocked down, the NPC writhes this many s + the next x oomph (half for a blow)"),

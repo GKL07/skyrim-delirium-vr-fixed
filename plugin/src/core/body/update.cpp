@@ -404,7 +404,7 @@ namespace delirium
 				}
 			}
 			a.wasBalancing |= balancing;
-			if (a.flying > 0 && (!a.knockQueued || a.takeover)) {
+			if (a.flying > 0 && (!a.knockQueued || a.takeover || a.ledgeFall)) {
 				float cp[3]{}, cv[3]{};
 				dl.nm_agent_get_com(a.agent, cp, cv);
 				// thrown at something (a wall, a rock, the ground coming up): arms out at it
@@ -672,14 +672,14 @@ namespace delirium
 			}
 			// thrown: no balancer runs in the air, so Delirium never calls it a fall; down is her head near the ground
 			bool landed = false;
-			if (a.flying > 0 && (!a.knockQueued || a.takeover)) {
+			if (a.flying > 0 && (!a.knockQueued || a.takeover || a.ledgeFall)) {
 				float hp[3]{}, hq[4]{};
 				dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
 				landed = a.ledgeFall ? LedgeLanded(a) : (a.flying == 2 && a.age - a.flyAt > 0.5f && hp[2] - GroundZ(a, hp) < 0.6f) || a.age - a.flyAt > 3.0f;
 				if (landed) {
 					logger::info("{:08X}: landed after {:.2f} s (head at {:.2f} m)", a_actor->GetFormID(), a.age - a.flyAt, hp[2]);
 					if (a.knockQueued) {
-						// Skyrim's own throw: she is in its ragdoll already, only her reaction on the ground is left
+						// Skyrim's own throw or cliff fall: she is in its ragdoll already, only her reaction on the ground is left
 						a.flying = 0;
 						if (a.writheFor > 0.0f && !a.death) {
 							a.writheAt = a.age + 0.3f;
@@ -690,42 +690,75 @@ namespace delirium
 			// thrown: only the landing counts (her balance stopped in the air on purpose)
 			a.offBalance = a.wasBalancing && !balancing ? a.offBalance + dt : 0.0f;
 			// on her feet still (the flag can come on the moment a hard hit lands): only once her head is going down
-			// relative to local ground (GroundZ), so NPCs pushed uphill/up stairs still fall cleanly into ragdoll
-			float hd[3]{}, hdq[4]{};
+			// relative to local ground (GroundZ), so NPCs pushed uphill/up stairs still fall cleanly into ragdoll.
+			// Also detect stepping/collapsing past a cliff or ledge edge immediately (prevents Looney Tunes walking on air).
+			float hd[3]{}, hdq[4]{}, pp[3]{}, fl[3]{}, fr[3]{}, cp[3]{}, cv[3]{};
 			dl.nm_agent_get_part_transform(a.agent, kHead, hd, hdq);
+			dl.nm_agent_get_part_transform(a.agent, 0, pp, hdq);
+			dl.nm_agent_get_part_transform(a.agent, 3, fl, hdq);
+			dl.nm_agent_get_part_transform(a.agent, 6, fr, hdq);
+			dl.nm_agent_get_com(a.agent, cp, cv);
 			const float headAbove = hd[2] - GroundZ(a, hd);
 			const bool  headLow = (headAbove < 1.0f) || (fallen && a.offBalance > 1.0f);
+			bool        overLedge = false;
+			if ((!a.knockQueued || a.pinned) && a.flying == 0 && collision_) {
+				const float down[3]{ 0.0f, 0.0f, -1.0f };
+				const float footZ = std::min(fl[2], fr[2]);
+				const float fProbe[3]{ pp[0], pp[1], footZ + 0.20f };
+				float       fd = 0.0f, fn[3]{};
+				const bool  hasFloorUnder = dl.nm_world_raycast(a.world, fProbe, down, 1.35f, &fd, fn) > 0;
+				const float dropUnder = hasFloorUnder ? (fd - 0.20f) : 2.5f;
+				overLedge = (dropUnder > 0.45f) && (cv[2] < -0.55f || pp[2] < 0.55f || fallen || a.offBalance > 0.15f);
+			}
 			if (a.pinned) {
-				// dead on her feet: down (as Delirium calls it upright, below), or her time is up: Delirium follows Skyrim's
-				// ragdoll from here, and she dies in Delirium as she lies (the dying plan after a held death)
+				// dead on her feet: down (as Delirium calls it upright, below), fell off a ledge, or her time is up
 				const bool kneeling = a.deathStyle == 2 && a.kneelAt < 0.0f;
-				const bool down = kneeling ? (headAbove < 0.45f) : ((fallen || a.offBalance > 0.25f) && headLow);
+				const bool down = overLedge || (kneeling ? (headAbove < 0.45f) : ((fallen || a.offBalance > 0.25f) && headLow));
 				if (down || a.age >= a.pinUntil) {
-					Unpin(a, down ? "she is down" : "her time is up");
+					Unpin(a, overLedge ? "fell off a ledge" : down ? "she is down" : "her time is up");
 					if (a.death) {
-						float cp[3]{}, cv[3]{};
-						dl.nm_agent_get_com(a.agent, cp, cv);
 						StartDying(a, { cv[0], cv[1], 0.0f }, true);
 					}
 				}
 			}
-			if (!a.knockQueued && (a.flying > 0 ? landed : ((fallen || a.offBalance > 0.25f) && headLow))) {
+			if (!a.knockQueued && (overLedge || (a.flying > 0 ? landed : ((fallen || a.offBalance > 0.25f) && headLow)))) {
+				if (overLedge && !a.death) {
+					// Stepped/stumbled off a cliff or ledge: start highFall + realistic tumble impulse before Havok ragdoll takes over
+					dl.nm_msg_begin(a.agent, "stopAllBehaviours");
+					dl.nm_msg_send(a.agent, a.world);
+					dl.nm_msg_begin(a.agent, "highFall");
+					dl.nm_msg_set_bool(a.agent, "start", 1);
+					dl.nm_msg_send(a.agent, a.world);
+					const float vh = std::sqrt(cv[0] * cv[0] + cv[1] * cv[1]);
+					const float tx = vh > 0.25f ? (cv[0] / vh) : (hd[0] - pp[0]);
+					const float ty = vh > 0.25f ? (cv[1] / vh) : (hd[1] - pp[1]);
+					const float tl = std::sqrt(tx * tx + ty * ty);
+					if (tl > 1e-3f) {
+						const float mag = std::clamp(12.0f + 4.0f * vh, 12.0f, 22.0f);
+						const float imp[3]{ (tx / tl) * mag, (ty / tl) * mag, 0.0f };
+						dl.nm_agent_apply_push(a.agent, hd, imp);
+					}
+					a.flying = 1;
+					a.flyMode = 2;
+					a.ledgeFall = true;
+					a.flyAt = a.age;
+					a.braced = false;
+					a.braceCheckAt = a.age + 0.1f;
+					a.writheFor = std::max(a.writheFor, writheTime_ + 0.5f * writheAdd_);
+				}
 				logger::info("{:08X}: down after {:.2f} s: {}", a_actor->GetFormID(), a.age,
-					a.flying > 0 ? "landed" : fallen ? "Delirium says she fell" : "balance lost for 0.25 s");
+					overLedge ? "stepped off a ledge (tumbling)" : a.flying > 0 ? "landed" : fallen ? "Delirium says she fell" : "balance lost for 0.25 s");
 				// balance lost: hand the actor to Skyrim's own ragdoll state now, while our pose is still close to the
 				// animation Skyrim builds its ragdoll from (no push of its own); DriveRagdoll makes it follow Delirium
 				a.knockQueued = true;
 				a.vrPlanckDriven = false;
 				FreeCombat(a);  // her flag off before Skyrim's knock reads it
 				StopEnv(a, true);
-				if (a.writheFor > 0.0f && !a.death) {
+				if (!overLedge && a.writheFor > 0.0f && !a.death) {
 					a.writheAt = a.age + (a.flying > 0 ? 0.3f : 0.7f);
 				}
 				// the way she is falling (Delirium's head over its pelvis, flat): the knock's source goes behind her
-				float hp[3]{}, pp[3]{}, hq[4]{};
-				dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
-				dl.nm_agent_get_part_transform(a.agent, 0, pp, hq);
-				const RE::NiPoint3 lean(hp[0] - pp[0], hp[1] - pp[1], 0.0f);
+				const RE::NiPoint3 lean(hd[0] - pp[0], hd[1] - pp[1], 0.0f);
 				g_tasks->AddTask([h = a.actor, lean]() {
 					// this runs a frame later: her 3D can be unloaded by then (Skyrim's knock reads it without a check),
 					// and we may have let her go already
@@ -796,7 +829,7 @@ namespace delirium
 			// Hold living falls for at least minGroundHold_ (and while draped on steep/elevated clutter) so
 			// Delirium doesn't drop them 0.5 s after falling onto a box before they slide off and settle naturally.
 			const bool minHeld = a.death || (a.age - a.ragdollAge >= minGroundHold_);
-			const bool settleReady = a.ragdolled && minHeld && !a.env.perched && !a.env.dangling && !a.env.stairs &&
+			const bool settleReady = a.ragdolled && minHeld && a.flying == 0 && !a.env.perched && !a.env.dangling && !a.env.stairs &&
 			                         ke < (a.death ? 0.05f : 0.85f) && (!a.death || a.relaxed) &&
 			                         a.writheAt < 0.0f && a.writheUntil < 0.0f;
 			a.settled = settleReady ? a.settled + dt : 0.0f;
