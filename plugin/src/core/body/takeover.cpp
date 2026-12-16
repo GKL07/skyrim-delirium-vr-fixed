@@ -241,14 +241,14 @@ namespace delirium
 			// what is under the pelvis, and which way it faces (a downward face = triangles wound inside out)
 			const float from[3]{ 0, 0, 1.0f }, down[3]{ 0, 0, -1.0f };
 			float       dist = 0, n[3]{};
-			ground = tris > 0 && dl.nm_world_raycast(a.world, from, down, 2.5f, &dist, n) > 0;
+			ground = tris > 0 && dl.nm_world_raycast(a.world, from, down, 6.0f, &dist, n) > 0;
 			const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			logger::info("world: {} ({:.1f} ms): {} bodies, {} shapes, {} triangles kept ({} mesh tris, {} boxes, {} hulls, {} boxed, {} culled, {} over cap, {} other layers){}{}",
 				ok ? "Skyrim collision" : "no Havok world", ms, st.bodies, st.shapes, tris, st.triangles, st.boxes, st.hulls, st.fallbacks, st.culled,
 				st.capped, st.skippedLayer, ground ? fmt::format("; ground {:.2} m below the feet+1m, normal {:.2} {:.2} {:.2}", dist, n[0], n[1], n[2]) : "; no ground under the pelvis",
 				st.unknown.empty() ? "" : "; boxed:" + st.unknown);
 		}
-		if (!ground) {
+		if (!ground && !(a_actor->IsInRagdollState() && tris > 200)) {
 			a.flatFloor = true;
 			dl.nm_world_add_floor(a.world, 0, 0, 0, 100.0f);
 			logger::info("world: flat floor at the feet");

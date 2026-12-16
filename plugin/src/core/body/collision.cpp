@@ -7,6 +7,7 @@
 #include <RE/H/hkpCapsuleShape.h>
 #include <RE/H/hkpCollidable.h>
 #include <RE/H/hkpConvexVerticesShape.h>
+#include <RE/H/hkpEntity.h>
 #include <RE/H/hkpShapeBuffer.h>
 #include <RE/H/hkpShapeContainer.h>
 #include <RE/H/hkpTypedBroadPhaseHandle.h>
@@ -122,14 +123,30 @@ namespace delirium
 			case L::kTransparentSmallAnim:
 			case L::kTrees:
 			case L::kProps:
+			case L::kTrap:
 			case L::kTerrain:
 			case L::kGround:
+			case L::kDebrisLarge:
+			case L::kInvisibleWall:
 			case L::kStairHelper:
 			case L::kCollisionBox:
 				return true;
 			default:
 				return false;
 			}
+		}
+
+		bool IsFixedClutter(const RE::hkpCollidable* a_cd)
+		{
+			if (!a_cd || a_cd->GetCollisionLayer() != RE::COL_LAYER::kClutter || a_cd->ownerOffset == 0) {
+				return false;
+			}
+			const auto* ent = a_cd->GetOwner<RE::hkpEntity>();
+			if (!ent) {
+				return false;
+			}
+			const auto mt = ent->motion.type.get();
+			return mt == RE::hkpMotion::MotionType::kFixed || mt == RE::hkpMotion::MotionType::kKeyframed;
 		}
 
 		struct Gather
@@ -142,6 +159,7 @@ namespace delirium
 			GatherStats& st;
 			std::vector<P>                            faceBuf;
 			std::vector<std::vector<RE::hkpShapeKey>> keyBufs;
+			RE::COL_LAYER                             curLayer{ RE::COL_LAYER::kStatic };
 
 			bool Full() const { return out.Count() >= maxTris; }
 			bool Overlaps(P lo, P hi) const
@@ -289,16 +307,23 @@ namespace delirium
 				RE::hkpShapeBuffer buf;
 				auto               one = [&](RE::hkpShapeKey k) {
 					// a list's children carry their own layers (a mesh's triangles carry materials)
+					RE::COL_LAYER childLayer = curLayer;
 					if (parent->type == Type::kList) {
 						const auto layer = ChildLayer(c, k);
 						if (!StaticLayer(layer) && layer != RE::COL_LAYER::kUnidentified) {
 							++st.skippedLayer;
 							return;
 						}
+						if (layer != RE::COL_LAYER::kUnidentified) {
+							childLayer = layer;
+						}
 					}
 					const auto* child = c->GetChildShape(k, buf);
 					if (ShapeOk(child)) {
+						const auto prevLayer = curLayer;
+						curLayer = childLayer;
 						Walk(child, x, depth + 1);
+						curLayer = prevLayer;
 					}
 				};
 				if (keys) {
@@ -330,14 +355,34 @@ namespace delirium
 				case Type::kTriangle:
 					{
 						const P a = At<P>(s, 0x30), b = At<P>(s, 0x40), c = At<P>(s, 0x50);
-						const P wa = x.Apply(a), wb = x.Apply(b), wc = x.Apply(c);
+						P       wa = x.Apply(a), wb = x.Apply(b), wc = x.Apply(c);
 						const float tol = static_cast<const RE::hkpConvexShape*>(s)->radius + 0.05f;
 						if (!AabbMatches(s, x, Min(Min(wa, wb), wc), Max(Max(wa, wb), wc), tol)) {
 							Fallback(s, x, "tri");
 							return;
 						}
-						Tri(wa, wb, wc);
-						++st.triangles;
+						const P     cr = Cross(wb - wa, wc - wa);
+						const float len2 = Dot(cr, cr);
+						if (len2 > 1e-12f) {
+							P n = cr * (1.0f / std::sqrt(len2));
+							if ((curLayer == RE::COL_LAYER::kTerrain || curLayer == RE::COL_LAYER::kGround) && n.z < -0.5f) {
+								std::swap(wb, wc);
+								n = n * -1.0f;
+							}
+							Tri(wa, wb, wc);
+							++st.triangles;
+							// Skyrim Havok treats mesh triangles (fences, railings, walls, logs, doors) as double-sided,
+							// while Delirium collides one-sided (+n only). Emit a 4 mm-backed reverse face for vertical/sloped
+							// obstacles so NPCs cannot noclip through the backface of thin fences, logs, or walls.
+							if (std::abs(n.z) < 0.78f && !Full()) {
+								const P off = n * (0.004f / toMetres);
+								Tri(wa - off, wc - off, wb - off);
+								++st.triangles;
+							}
+						} else {
+							Tri(wa, wb, wc);
+							++st.triangles;
+						}
 						return;
 					}
 				case Type::kBox:
@@ -489,7 +534,8 @@ namespace delirium
 			if (reinterpret_cast<const char*>(&cd->broadPhaseHandle) != reinterpret_cast<const char*>(th)) {
 				continue;  // not a collidable's handle
 			}
-			if (!StaticLayer(cd->GetCollisionLayer())) {
+			const auto layer = cd->GetCollisionLayer();
+			if (!StaticLayer(layer) && !IsFixedClutter(cd)) {
 				++a_stats.skippedLayer;
 				continue;
 			}
@@ -501,6 +547,7 @@ namespace delirium
 				continue;
 			}
 			++a_stats.bodies;
+			g.curLayer = layer;
 			if (!WalkGuarded(&g, cd->shape, &x)) {
 				const auto* ref = RE::TESHavokUtilities::FindCollidableRef(*cd);
 				const auto* base = ref ? ref->GetBaseObject() : nullptr;

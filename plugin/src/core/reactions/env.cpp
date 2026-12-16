@@ -100,13 +100,14 @@ namespace delirium
 
 		const bool isDown = a.knockQueued || a.ragdolled;
 
-		// 1. Water immersion (while down or dying on her feet)
-		if (isDown || a.pinned) {
+		// 1. Water immersion (while down or dying on her feet, not mid-flight)
+		if ((isDown || a.pinned) && a.flying == 0) {
 			if (auto* cell = a_actor->GetParentCell()) {
 				const RE::NiPoint3 worldPos = a.origin + RE::NiPoint3(cp[0], cp[1], cp[2]) / kUnit;
 				float              waterZ = 0.0f;
 				const bool         hasWater = cell->GetWaterHeight(worldPos, waterZ) && std::isfinite(waterZ) && waterZ > -1e6f && waterZ < 1e6f;
-				const bool         submerged = hasWater && worldPos.z < waterZ - 10.0f;
+				const float        depthU = waterZ - worldPos.z;
+				const bool         submerged = hasWater && depthU > 25.0f && depthU < 500.0f;
 				if (submerged && !a.env.water) {
 					if (a.env.stairs) {
 						StopMsg(a.agent, a.world, "rollDownStairs");
@@ -116,16 +117,17 @@ namespace delirium
 					const float wz = (waterZ - a.origin.z) * kUnit;
 					const float pt[3]{ cp[0], cp[1], wz };
 					const float up[3]{ 0.0f, 0.0f, 1.0f };
+					const bool  inTorque = TorqueMode(a);
 					dl.nm_msg_begin(a.agent, "buoyancy");
 					dl.nm_msg_set_bool(a.agent, "start", 1);
 					dl.nm_msg_set_vec3(a.agent, "surfacePoint", pt);
 					dl.nm_msg_set_vec3(a.agent, "surfaceNormal", up);
-					dl.nm_msg_set_float(a.agent, "buoyancy", a.death ? 1.08f : 1.15f);
-					dl.nm_msg_set_float(a.agent, "chestBuoyancy", 0.4f);
+					dl.nm_msg_set_float(a.agent, "buoyancy", inTorque ? 0.85f : (a.death ? 1.08f : 1.15f));
+					dl.nm_msg_set_float(a.agent, "chestBuoyancy", inTorque ? 0.15f : 0.4f);
 					dl.nm_msg_set_float(a.agent, "damping", 3.0f);
-					dl.nm_msg_set_bool(a.agent, "righting", 1);
-					dl.nm_msg_set_float(a.agent, "rightingStrength", 0.3f);
-					dl.nm_msg_set_float(a.agent, "rightingTime", 2.5f);
+					dl.nm_msg_set_bool(a.agent, "righting", inTorque ? 0 : 1);
+					dl.nm_msg_set_float(a.agent, "rightingStrength", 0.2f);
+					dl.nm_msg_set_float(a.agent, "rightingTime", 2.0f);
 					if (dl.nm_msg_send(a.agent, a.world) < 0) {
 						logger::error("  buoyancy: {}", LastError());
 					} else {
@@ -139,8 +141,8 @@ namespace delirium
 			}
 		}
 
-		// 2. Dangling / hooked-limb struggle & perched-on-clutter slide-off while down (living NPCs).
-		if (a.ragdolled && !a.death && !a.env.water) {
+		// 2. Dangling / hooked-limb struggle & perched-on-clutter slide-off while down (living NPCs, not mid-flight).
+		if (a.ragdolled && !a.death && !a.env.water && a.flying == 0) {
 			float pp[3]{}, hd[3]{}, fl[3]{}, fr[3]{}, q[4]{};
 			dl.nm_agent_get_part_transform(a.agent, 0, pp, q);
 			dl.nm_agent_get_part_transform(a.agent, kHead, hd, q);
@@ -169,8 +171,9 @@ namespace delirium
 			const float maxFootZ = std::max(fl[2], fr[2]);
 			const float pelvisAbove = pp[2] - underZ;
 			const float downAge = a.age - a.ragdollAge;
-			const bool  footHooked = downAge >= 0.25f && (maxFootZ > pp[2] + 0.28f) && (pelvisAbove > 0.24f || hd[2] < pp[2] - 0.18f);
-			const bool  suspendedAir = downAge >= 0.35f && std::abs(cv[2]) < 0.65f && (!pHit || pelvisAbove > 0.48f);
+			const bool  slowEnough = hSpeed < 0.65f && std::abs(cv[2]) < 0.50f;
+			const bool  footHooked = downAge >= 0.45f && slowEnough && (maxFootZ > pp[2] + 0.30f) && (pelvisAbove > 0.28f || hd[2] < pp[2] - 0.18f);
+			const bool  suspendedAir = downAge >= 0.45f && slowEnough && (!pHit || pelvisAbove > 0.50f);
 			const bool  wasDangling = a.env.dangling;
 			a.env.dangling = (footHooked || suspendedAir) && a.env.danglingFor < dangleHoldMax_;
 
@@ -256,9 +259,9 @@ namespace delirium
 			return;
 		}
 
-		// 4. Stumbling on her feet (or dying on her feet): walls, low railings / market stalls / boxes, and drop-offs
+		// 4. Stumbling on her feet (or dying on her feet): walls, low railings / fences / logs / boxes, and drop-offs
 		const bool canProbeStanding = (!isDown || a.pinned) && a.flying == 0;
-		if (!canProbeStanding || a.env.wall || a.env.teeter || hSpeed < 0.50f) {
+		if (!canProbeStanding || a.env.wall || a.env.teeter || hSpeed < 0.45f) {
 			return;
 		}
 
@@ -268,19 +271,27 @@ namespace delirium
 		const float down[3]{ 0.0f, 0.0f, -1.0f };
 		const float footZ = GroundZ(a, pp);
 
-		// 4a. Wall, tall prop, or low waist-high barrier (railing / fence / stall counter / crate) along travel
+		// 4a. Wall, tall prop, waist-high fence/railing/stall, or shin-high log/curb along travel
 		float       dist = 0.0f, n[3]{};
 		float       hitFrom[3]{ pp[0], pp[1], pp[2] };
+		bool        shinTrip = false;
 		bool        obsHit = dl.nm_world_raycast(a.world, hitFrom, dir, 1.05f, &dist, n) > 0 &&
-		                     std::abs(n[2]) < 0.50f && (n[0] * dir[0] + n[1] * dir[1]) < -0.35f;
+		                     std::abs(n[2]) < 0.55f && (n[0] * dir[0] + n[1] * dir[1]) < -0.35f;
 		if (!obsHit) {
-			hitFrom[2] = std::max(footZ + 0.42f, pp[2] - 0.35f);
-			obsHit = dl.nm_world_raycast(a.world, hitFrom, dir, 0.90f, &dist, n) > 0 &&
-			         std::abs(n[2]) < 0.50f && (n[0] * dir[0] + n[1] * dir[1]) < -0.35f;
+			hitFrom[2] = std::max(footZ + 0.45f, pp[2] - 0.35f);
+			obsHit = dl.nm_world_raycast(a.world, hitFrom, dir, 0.95f, &dist, n) > 0 &&
+			         std::abs(n[2]) < 0.55f && (n[0] * dir[0] + n[1] * dir[1]) < -0.35f;
+		}
+		if (!obsHit) {
+			// Shin/ankle probe for fallen logs, low fence rails, crates, and stone curbs (20-35 cm tall)
+			hitFrom[2] = footZ + 0.22f;
+			obsHit = dl.nm_world_raycast(a.world, hitFrom, dir, 0.80f, &dist, n) > 0 &&
+			         std::abs(n[2]) < 0.65f && (n[0] * dir[0] + n[1] * dir[1]) < -0.35f;
+			shinTrip = obsHit;
 		}
 		if (obsHit) {
 			const float hp[3]{ hitFrom[0] + dir[0] * dist, hitFrom[1] + dir[1] * dist, hitFrom[2] };
-			const float hiFrom[3]{ pp[0], pp[1], pp[2] + 0.52f };
+			const float hiFrom[3]{ pp[0], pp[1], footZ + 1.15f };
 			float       hiDist = 0.0f, hiN[3]{};
 			const bool  hiClear = dl.nm_world_raycast(a.world, hiFrom, dir, dist + 0.65f, &hiDist, hiN) <= 0 || hiDist > dist + 0.35f;
 			if (hiClear) {
@@ -289,7 +300,7 @@ namespace delirium
 				const bool  bHit = dl.nm_world_raycast(a.world, behind, down, 2.6f, &bDist, bN) > 0;
 				const float behindZ = bHit ? (behind[2] - bDist) : (footZ - 3.0f);
 				const bool  balconyDrop = !bHit || behindZ < footZ - 0.55f;
-				const bool  lowBarrier = hSpeed > 0.85f && dist < 0.85f && behindZ < pp[2] - 0.15f;
+				const bool  lowBarrier = shinTrip || (hSpeed > 0.45f && dist < 0.95f && behindZ < pp[2] - 0.10f);
 				if (balconyDrop || lowBarrier) {
 					const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1]);
 					const float edge[3]{ nl > 1e-4f ? -n[1] / nl : 0.0f, nl > 1e-4f ? n[0] / nl : 1.0f, 0.0f };
@@ -299,15 +310,21 @@ namespace delirium
 					dl.nm_msg_set_vec3(a.agent, "fallOverPoint", hp);
 					dl.nm_msg_set_vec3(a.agent, "fallOverEdge", edge);
 					dl.nm_msg_set_float(a.agent, "bodyTwist", balconyDrop ? 0.70f : 0.75f);
-					dl.nm_msg_set_float(a.agent, "magOfForce", balconyDrop ? 0.45f : 0.55f);
+					dl.nm_msg_set_float(a.agent, "magOfForce", shinTrip ? 0.65f : (balconyDrop ? 0.45f : 0.55f));
 					dl.nm_msg_set_float(a.agent, "bodyStiffness", 9.0f);
 					dl.nm_msg_set_float(a.agent, "damping", 0.5f);
 					if (dl.nm_msg_send(a.agent, a.world) < 0) {
 						logger::error("  fallOverWall: {}", LastError());
 					} else {
+						if (shinTrip) {
+							float ch[3]{}, chq[4]{};
+							dl.nm_agent_get_part_transform(a.agent, kChest, ch, chq);
+							const float imp[3]{ dir[0] * 16.0f, dir[1] * 16.0f, 0.0f };
+							dl.nm_agent_apply_push(a.agent, ch, imp);
+						}
 						a.env.wall = true;
 						logger::info("{:08X}: stumbling over {} ({:.2f} m ahead): fallOverWall", a_actor->GetFormID(),
-							balconyDrop ? "a low railing" : "a low barrier/stall", dist);
+							balconyDrop ? "a low railing" : shinTrip ? "a low log/curb" : "a fence/barrier", dist);
 					}
 					return;
 				}

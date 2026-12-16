@@ -418,6 +418,7 @@ namespace delirium
 		bool DieOnFeet(RE::Actor* a_actor, RE::Actor* a_attacker, float a_damage, bool a_sendEvent);  // [Deaths] bDieAtOnce: killed now, stumbles pinned
 		void StumbleShot(RE::Actor* a_actor, RE::Actor* a_killer);  // main thread, after the kill: no reaction of her own came, a shot
 		void StartShot(Active& a, RE::Actor* a_actor, RE::Actor* a_killer);  // the killing blow as a wounded shot (no reaction of its own); under lock_
+		void ApplyDeathStyle(Active& a, RE::Actor* a_actor, int a_part, const V3& a_dir, bool a_allowCollapse, std::string& a_how);  // RDR2 hit-location death styles
 		void Unpin(Active& a, const char* a_why);  // dead on her feet no more: Delirium follows Skyrim's ragdoll again; under lock_
 		std::uint32_t ScanSevered(const Active& a, RE::Actor* a_actor) const;  // bitmask of severed/decapitated NM parts (0..20)
 		void HandleDismemberment(Active& a, RE::Actor* a_actor);               // unpin/go limp on fatal sever, relax severed arms; under lock_
@@ -653,6 +654,6 @@ namespace delirium
 		float StartChance(RE::Actor* a_target, const float (&a_chance)[2]) const;  // by her health: the more hurt, the likelier
 		float         wounded_{ 0.2f };     // [Arrows] fWoundedBelow: under this share of health a hit takes her down
 		float         colRadius_{ 600.0f }, colHeight_{ 300.0f };  // game units around the NPC
-		std::size_t   colMaxTris_{ 40000 };
+		std::size_t   colMaxTris_{ 60000 };
 	};
 }

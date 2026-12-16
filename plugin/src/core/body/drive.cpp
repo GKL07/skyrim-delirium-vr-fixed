@@ -833,17 +833,23 @@ namespace delirium
 		RE::NiPoint3 want = a.origin + RE::NiPoint3(p[0], p[1], 0) / kUnit;
 		const auto   cur = a_actor->GetPosition();
 		want.z = cur.z;
-		// Track walkable ramps and stairs vertically so FollowActor doesn't shove the character controller
-		// horizontally into an ascending ramp or leave it floating above a descending ramp.
+		// Track walkable ramps and stairs vertically using the NPC's actual lowest Delirium foot (not pelvis height),
+		// so FollowActor follows slopes/stairs smoothly without ever latching onto chests, barrels, fences, or lamp posts.
 		{
-			const float from[3]{ p[0], p[1], p[2] + 0.25f };
+			float fl[3]{}, fr[3]{}, fq[4]{};
+			dl.nm_agent_get_part_transform(a.agent, 3, fl, fq);
+			dl.nm_agent_get_part_transform(a.agent, 6, fr, fq);
+			const float footZ = std::min(fl[2], fr[2]);
+			const float from[3]{ p[0], p[1], footZ + 0.26f };
 			const float down[3]{ 0.0f, 0.0f, -1.0f };
 			float       dist = 0.0f, n[3]{};
-			if (dl.nm_world_raycast(a.world, from, down, 2.5f, &dist, n) > 0 && n[2] > 0.65f) {
+			if (dl.nm_world_raycast(a.world, from, down, 1.2f, &dist, n) > 0 && n[2] > 0.72f) {
 				const float groundZ = from[2] - dist;
 				const float targetZ = a.origin.z + groundZ / kUnit;
-				if (std::isfinite(targetZ) && std::abs(targetZ - cur.z) < 90.0f) {
-					want.z = cur.z + std::clamp(targetZ - cur.z, -20.0f, 20.0f);
+				const float dz = targetZ - cur.z;
+				// Ground must be right under the actual feet (within +-0.26 m) and never elevator-lift onto waist/chest-high props
+				if (std::isfinite(targetZ) && std::abs(groundZ - footZ) < 0.26f && dz > -60.0f && dz < 14.0f) {
+					want.z = cur.z + std::clamp(dz, -8.0f, 4.0f);
 				}
 			}
 		}

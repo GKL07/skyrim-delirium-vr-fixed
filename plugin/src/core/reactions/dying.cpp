@@ -325,12 +325,74 @@ namespace delirium
 		}
 	}
 
+	void Engine::ApplyDeathStyle(Active& a, RE::Actor* a_actor, int a_part, const V3& a_dir, bool a_allowCollapse, std::string& a_how)
+	{
+		if (!a_allowCollapse || a.deathStyle != 0) {
+			return;
+		}
+		if (a_part == 11 || a_part == 12) {
+			a.deathStyle = 3;
+			a.collapseAt = a.age + 0.15f;
+			a_how += ", head/neck flop";
+			return;
+		}
+		if (a_part >= 0 && a_part <= 6) {
+			a.deathStyle = 2;
+			a.kneelAt = a.age + Rand(0.15f, 0.35f);
+			a.collapseAt = -1.0f;
+			a_how += ", buckling to knees";
+			return;
+		}
+		const float roll = Rand(0.0f, 1.0f);
+		if (roll < 0.45f) {
+			a.deathStyle = 1;
+			float pp[3]{}, pq[4]{};
+			dl.nm_agent_get_part_transform(a.agent, 0, pp, pq);
+			V3          d = a_dir;
+			const float dl2 = d.x * d.x + d.y * d.y;
+			if (dl2 < 1e-4f) {
+				const float h = a_actor ? a_actor->GetAngleZ() : 0.0f;
+				d = { -std::sin(h), -std::cos(h), 0.0f };
+			}
+			const int   steps = static_cast<int>(Rand(3.0f, 5.99f));
+			const float dur = Rand(1.8f, 2.8f);
+			const float lp[3]{ pp[0] + d.x * 2.5f, pp[1] + d.y * 2.5f, pp[2] };
+			dl.nm_msg_begin(a.agent, "staggerFall");
+			dl.nm_msg_set_bool(a.agent, "start", 1);
+			dl.nm_msg_set_float(a.agent, "lowerBodyStiffness", 11.0f);
+			dl.nm_msg_set_float(a.agent, "lowerBodyStiffnessEnd", 3.0f);
+			dl.nm_msg_set_int(a.agent, "stepsTillStartEnd", steps);
+			dl.nm_msg_set_float(a.agent, "timeStartEnd", dur);
+			dl.nm_msg_set_float(a.agent, "rampTimeToEndValues", 1.5f);
+			dl.nm_msg_set_float(a.agent, "staggerStepProb", 0.65f);
+			dl.nm_msg_set_float(a.agent, "leanInDirMaxF", 0.25f);
+			dl.nm_msg_set_float(a.agent, "leanInDirMaxB", 0.18f);
+			dl.nm_msg_set_vec3(a.agent, "headLookPos", lp);
+			if (dl.nm_msg_send(a.agent, a.world) < 0) {
+				logger::error("  staggerFall: {}", LastError());
+			}
+			a.collapseAt = a.age + dur + 1.2f;
+			if (a.pinned) {
+				a.pinUntil = std::max(a.pinUntil, a.age + dur + 1.5f);
+			}
+			a_how += fmt::format(", staggerFall ({} steps)", steps);
+		} else if (roll < 0.80f) {
+			a.deathStyle = 2;
+			a.kneelAt = a.age + Rand(0.35f, 0.65f);
+			a.collapseAt = -1.0f;
+			a_how += ", dropping to knees";
+		} else {
+			a_how += ", fighting collapse";
+		}
+	}
+
 	void Engine::StartShot(Active& a, RE::Actor* a_actor, RE::Actor* a_killer)
 	{
 		float cp[3]{}, cq[4]{};
 		dl.nm_agent_get_part_transform(a.agent, kChest, cp, cq);
 		V3 dir{};
-		if (a_killer) {
+		if (a_killer && a_killer != a_actor) {
+			a.killer = a_killer->GetHandle();
 			const RE::NiPoint3 kp = (a_killer->GetPosition() - a.origin) * kUnit;
 			dir = { cp[0] - kp.x, cp[1] - kp.y, 0.0f };
 		}
@@ -339,9 +401,13 @@ namespace delirium
 			dir = { -std::sin(h), -std::cos(h), 0.0f };  // from the front
 		}
 		const float ln = std::sqrt(dir.x * dir.x + dir.y * dir.y);
-		const float d[3]{ dir.x / ln, dir.y / ln, 0.0f };
-		const int   part = kUpperParts[std::uniform_int_distribution<int>(0, 5)(g_rng)];
-		float       hp[3]{}, hq[4]{};
+		const V3    uDir{ dir.x / ln, dir.y / ln, 0.0f };
+		const float d[3]{ uDir.x, uDir.y, 0.0f };
+		// Use the last exact hit part if available (from VR melee/arrow/hybrid), else pick an upper-body part
+		int part = (a.hybridHitPart >= 0 && a.hybridHitPart < 21 && a.sincePush < 0.6f) ?
+		               a.hybridHitPart :
+		               kUpperParts[std::uniform_int_distribution<int>(0, 5)(g_rng)];
+		float hp[3]{}, hq[4]{};
 		dl.nm_agent_get_part_transform(a.agent, part, hp, hq);
 		std::string key;
 		const Rule* row = FindRule({ "stand.lethal" }, key);
@@ -349,8 +415,22 @@ namespace delirium
 		if (dl.nm_agent_task_shot(a.agent, a.world, nullptr, part, hp, d, row ? row->Value("shot", kHeldHealth) : kHeldHealth) < 0) {
 			logger::error("  shot task: {}", LastError());
 		} else {
+			if (part >= 7 && part <= 20) {
+				dl.nm_msg_begin(a.agent, "shot");
+				dl.nm_msg_set_bool(a.agent, "reachForWound", 1);
+				if (a_killer && a_killer != a_actor) {
+					float look[3]{};
+					LookAt(a, a_killer, look);
+					dl.nm_msg_set_bool(a.agent, "useHeadLook", 1);
+					dl.nm_msg_set_vec3(a.agent, "headLook", look);
+				}
+				dl.nm_msg_send(a.agent, a.world);
+			}
 			a.collapseAt = collapse ? a.age + Rand(collapseMin_, collapseMax_) : -1.0f;
-			logger::info("{:08X}: dying on her feet: shot task on part {}, collapsing in {:.1f} s", a_actor->GetFormID(), part, a.collapseAt - a.age);
+			std::string style;
+			ApplyDeathStyle(a, a_actor, part, uDir, collapse, style);
+			logger::info("{:08X}: dying on her feet: shot task on part {}{}, collapsing in {:.1f} s", a_actor->GetFormID(), part, style,
+				a.collapseAt >= 0.0f ? (a.collapseAt - a.age) : -1.0f);
 		}
 	}
 
