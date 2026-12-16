@@ -70,19 +70,19 @@ namespace delirium
 			// [Ragdoll]
 			B("Ragdoll", "bTakeOver", takeOver_, true, Reactions, P, "Take over Skyrim's ragdolls",
 				"Delirium takes over every living NPC Skyrim ragdolls (Fus Ro Dah, pushes, explosions, other mods) until the NPC gets up"),
-			F("Ragdoll", "fTorqueGain", gain_, 1.0, kAny, Advanced, P, "Muscle strength", "Delirium's muscles on Skyrim's ragdoll bodies (1 = Delirium's own)"),
-			F("Ragdoll", "fMuscleDamping", muscleDamp_, 1.45, Range(0.2, 4.0), Advanced, P, "Muscle damping",
-				"Scales Delirium's muscle damping across all behaviours (1 = GTA IV default, 1.3-1.6 = heavier, less springy human feel)"),
-			F("Ragdoll", "fPassiveDamping", passiveDamp_, 6.0, Range(0.0, 30.0), Advanced, P, "Passive joint viscosity",
-				"Viscous tendon/joint damping (1/s) applied even when muscles relax or go limp (0 = off, 4-10 = natural human resistance)"),
+			F("Ragdoll", "fTorqueGain", gain_, 0.85, kAny, Advanced, P, "Muscle strength", "Delirium's muscles on Skyrim's ragdoll bodies (1 = Delirium's own)"),
+			F("Ragdoll", "fMuscleDamping", muscleDamp_, 1.75, Range(0.2, 4.0), Advanced, P, "Muscle damping",
+				"Scales Delirium's muscle damping across all behaviours (1 = GTA IV default, 1.5-1.9 = heavier, less twitchy RDR2 feel)"),
+			F("Ragdoll", "fPassiveDamping", passiveDamp_, 10.0, Range(0.0, 30.0), Advanced, P, "Passive joint viscosity",
+				"Viscous tendon/joint damping (1/s) applied even when muscles relax or go limp (0 = off, 6-12 = natural human resistance)"),
 			F("Ragdoll", "fRestitution", restitution_, 0.10, Range(0.0, 1.0), Advanced, P, "Impact bounce",
 				"Body contact bounce/restitution on impact (0.4 = GTA IV default, 0.08-0.15 = grounded human thud)"),
 			F("Ragdoll", "fLimitScale", limitScale_, 1.0, Range(0.5, 1.5), Advanced, P | kRestart, "Joint ROM scale",
 				"Global multiplier on all joint range-of-motion limits (<1 tightens joints further; takes effect on restart)"),
-			F("Ragdoll", "fJointDamping", damp_, 0.18, Range(0.0, 1.0), Advanced, P, "Havok joint damping",
+			F("Ragdoll", "fJointDamping", damp_, 0.28, Range(0.0, 1.0), Advanced, P, "Havok joint damping",
 				"Frame-rate-independent damping on Skyrim's ragdoll joints while Delirium drives (reduces rubbery limb wobble when grabbed or knocked down)"),
-			F("Ragdoll", "fJointFriction", friction_, 0.25, Range(0.0, 1.0), Advanced, P, "Skyrim's joint friction",
-				"Skyrim's own joint friction while Delirium drives (0 = off, 0.2-0.35 = natural resistance when grabbed in VR, 1 = untouched)"),
+			F("Ragdoll", "fJointFriction", friction_, 0.38, Range(0.0, 1.0), Advanced, P, "Skyrim's joint friction",
+				"Skyrim's own joint friction while Delirium drives (0 = off, 0.25-0.45 = natural resistance when grabbed in VR, 1 = untouched)"),
 			B("Ragdoll", "bMatchMass", matchMass_, true, Advanced, P, "Delirium's masses", "While Delirium drives, Skyrim's bodies weigh what Delirium's parts do"),
 			B("Ragdoll", "bMatchContact", matchContact_, true, Advanced, P, "Delirium's grip and bounce", "And grip the ground and bounce as Delirium's parts do"),
 			B("Ragdoll", "bTurnAboutJoint", aboutJoint_, true, Advanced, kHidden, "Turn about the joint", "Dev: a muscle turns the limb about its joint"),
@@ -92,7 +92,7 @@ namespace delirium
 				"Continuously blends Skyrim's live upper-body animations with Euphoria physics on bumps and light-to-medium hits (RDR2 style)"),
 			B("Hybrid", "bStartOnMelee", hybridMeleeStart_, true, Reactions, P, "Start on plain melee hits",
 				"Allows non-staggering light/normal melee hits to activate Delirium in non-interrupting Hybrid Mode (NPCs physically recoil without freezing combat animations)"),
-			F("Hybrid", "fMinHybridPush", hybridMinPush_, 18.0, Range(0.0, 100.0), Strength, P, "Min push for hybrid start",
+			F("Hybrid", "fMinHybridPush", hybridMinPush_, 10.0, Range(0.0, 100.0), Strength, P, "Min push for hybrid start",
 				"Minimum melee push (N s) required to trigger a hybrid physical recoil"),
 			F("Hybrid", "fInterruptPush", hybridInterruptPush_, 75.0, Range(20.0, 200.0), Strength, P, "Interrupt combat above push",
 				"Melee blows above this push (N s), power attacks, and bashes interrupt enemy attacks and take full stagger control"),
@@ -129,13 +129,15 @@ namespace delirium
 
 			// [Environment]
 			B("Environment", "bEnable", environment_, true, Reactions, P, "Environment reactions",
-				"NPCs react to walls, low railings/stalls/crates (fallOverWall), drop-offs (teeter), stairs (rollDownStairs), water (buoyancy), and uneven clutter"),
+				"NPCs react to walls, low railings/stalls/crates (fallOverWall), drop-offs (teeter), stairs (rollDownStairs), water (buoyancy), clutter, and hooked limbs"),
 			F("Environment", "fMinGroundHold", minGroundHold_, 0.75, Range(0.0, 3.0), Timing, P, "Minimum ground settle hold",
 				"Minimum seconds Delirium holds a fallen living NPC before handing back to Skyrim's get-up"),
 			F("Environment", "fPerchedHoldMax", perchedHoldMax_, 2.0, Range(0.0, 5.0), Timing, P, "Clutter slide-off hold cap",
 				"Extra seconds Delirium softens limbs and delays get-up while a fallen NPC is draped over a steep box/stall/fence edge"),
 			F("Environment", "fPerchedSoftness", perchedSoftness_, 0.30, Range(0.10, 1.0), Strength, P, "Clutter slide-off softness",
 				"Muscle strength multiplier while draped on steep/elevated clutter so limbs slide off instead of snagging"),
+			F("Environment", "fDangleHoldMax", dangleHoldMax_, 4.5, Range(0.0, 10.0), Timing, P, "Dangling struggle hold cap",
+				"Max seconds a dangling or hooked-foot NPC flails/pulls with their arms before unsticking and letting Skyrim get them up"),
 
 			// [GetUp]
 			B("GetUp", "bEnable", getUpBlend_, true, Reactions, P, "Seamless ragdoll get-up",
@@ -150,7 +152,7 @@ namespace delirium
 
 			// [Arrows]
 			B("Arrows", "bShotReaction", arrows_, true, Reactions, P, "Arrows", "An arrow that hits a living NPC: Delirium's shot reaction (stumble, clutch the wound, catch their balance or fall)"),
-			CappedBy(F("Arrows", "fPush", arrowPush_, 55.0, kAny, Strength, P, "Arrow push", "The arrow's push at the point it went in, N s (the test push is 80)"),
+			CappedBy(F("Arrows", "fPush", arrowPush_, 36.0, kAny, Strength, P, "Arrow push", "The arrow's push at the point it went in, N s (the test push is 80)"),
 				hitMaxPush_),
 			F("Arrows", "fWoundedBelow", wounded_, 0.2, Range(0.0, 1.0), Strength, P | D, "Wounded below", "Under this share of the NPC's health a hit knocks them down instead of them catching their balance"),
 

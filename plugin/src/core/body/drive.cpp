@@ -12,8 +12,8 @@ namespace delirium
 {
 	namespace
 	{
-		constexpr float kMaxSpin = 3.0f * 6.2831853f;  // Delirium's MAX_SPIN_NM (rad/s)
-		constexpr float kMaxExtTurn = 4.0f;              // the behaviours' own torques: most a body turns from them in a step (rad/s)
+		constexpr float kMaxSpin = 1.5f * 6.2831853f;  // RDR2-weight cap on muscle-driven spin (1.5 turns/s, eliminates twitchy whip)
+		constexpr float kMaxExtTurn = 1.8f;             // the behaviours' own torques: most a body turns from them in a step (rad/s)
 	}
 
 	namespace
@@ -266,8 +266,8 @@ namespace delirium
 				a.wantPart = p;
 				a.wantAge = a.age;
 			}
-			if (lw > 30.0f) {
-				want = Scl(want, 30.0f / lw);
+			if (lw > 10.0f) {
+				want = Scl(want, 10.0f / lw);
 				++a.clamped;
 			}
 			// torque t with (inv_c + inv_p) t = want: the child turns by inv_c t, the parent back by inv_p t

@@ -1,5 +1,5 @@
 // Environment-aware reactions (reactions/env.h): walls, low railings / stalls / boxes, ledges,
-// stairs/slopes, water, and perched-on-clutter slide-off softening.
+// stairs/slopes, water, perched-on-clutter slide-off, and active dangling / trapped-limb struggle.
 // Probed via Delirium's local world BVH raycast (collision.cpp) and Skyrim's cell water height.
 #include "shared.h"
 
@@ -11,6 +11,27 @@ namespace delirium
 		{
 			dl.nm_msg_begin(a_agent, a_name);
 			dl.nm_msg_set_bool(a_agent, "start", 0);
+			dl.nm_msg_send(a_agent, a_world);
+		}
+
+		void StartDangleStruggle(NmAgent* a_agent, NmWorld* a_world)
+		{
+			dl.nm_msg_begin(a_agent, "bodyWrithe");
+			dl.nm_msg_set_bool(a_agent, "start", 1);
+			dl.nm_msg_set_float(a_agent, "armStiffness", 11.5f);
+			dl.nm_msg_set_float(a_agent, "backStiffness", 9.0f);
+			dl.nm_msg_set_float(a_agent, "legStiffness", 6.5f);
+			dl.nm_msg_set_float(a_agent, "armPeriod", 0.75f);
+			dl.nm_msg_set_float(a_agent, "backPeriod", 1.15f);
+			dl.nm_msg_set_float(a_agent, "legPeriod", 0.90f);
+			dl.nm_msg_set_float(a_agent, "armAmplitude", 1.45f);
+			dl.nm_msg_set_float(a_agent, "backAmplitude", 1.05f);
+			dl.nm_msg_set_float(a_agent, "legAmplitude", 0.95f);
+			dl.nm_msg_set_float(a_agent, "elbowAmplitude", 1.35f);
+			dl.nm_msg_set_float(a_agent, "kneeAmplitude", 0.90f);
+			dl.nm_msg_set_float(a_agent, "armDamping", 1.0f);
+			dl.nm_msg_set_float(a_agent, "backDamping", 1.0f);
+			dl.nm_msg_set_float(a_agent, "legDamping", 1.0f);
 			dl.nm_msg_send(a_agent, a_world);
 		}
 	}
@@ -31,6 +52,11 @@ namespace delirium
 			a.env.stairs = false;
 			a.env.stairsStill = 0.0f;
 		}
+		if (a.env.dangling) {
+			StopMsg(a.agent, a.world, "bodyWrithe");
+			a.env.dangling = false;
+			a.env.danglingFor = 0.0f;
+		}
 		if (!a_keepWater && a.env.water) {
 			StopMsg(a.agent, a.world, "buoyancy");
 			a.env.water = false;
@@ -43,6 +69,7 @@ namespace delirium
 	{
 		if (!environment_ || !collision_ || !a_actor) {
 			a.env.perched = false;
+			a.env.dangling = false;
 			return;
 		}
 		float cp[3]{}, cv[3]{};
@@ -61,6 +88,9 @@ namespace delirium
 
 		if (a.env.perched) {
 			a.env.perchedFor += a_dt;
+		}
+		if (a.env.dangling) {
+			a.env.danglingFor += a_dt;
 		}
 
 		if (a.age < a.env.nextCheck) {
@@ -109,43 +139,90 @@ namespace delirium
 			}
 		}
 
-		// 2. Perched-on-clutter / uneven box slide-off check while down (living NPCs).
-		// If pelvis rests on a steep surface (box edge, stall counter, fence) or sits noticeably higher than
-		// nearby floor while limbs dangle lower, temporarily relax muscle stiffness so the body slides/rolls
-		// off instead of snagging and standing up awkwardly on top of the clutter.
+		// 2. Dangling / hooked-limb struggle & perched-on-clutter slide-off while down (living NPCs).
 		if (a.ragdolled && !a.death && !a.env.water) {
-			float pp[3]{}, pq[4]{};
-			dl.nm_agent_get_part_transform(a.agent, 0, pp, pq);
+			float pp[3]{}, hd[3]{}, fl[3]{}, fr[3]{}, q[4]{};
+			dl.nm_agent_get_part_transform(a.agent, 0, pp, q);
+			dl.nm_agent_get_part_transform(a.agent, kHead, hd, q);
+			dl.nm_agent_get_part_transform(a.agent, 3, fl, q);
+			dl.nm_agent_get_part_transform(a.agent, 6, fr, q);
 			const float down[3]{ 0.0f, 0.0f, -1.0f };
 			const float probe[3]{ pp[0], pp[1], pp[2] + 0.25f };
 			float       pd = 0.0f, pn[3]{};
-			const bool  pHit = dl.nm_world_raycast(a.world, probe, down, 1.5f, &pd, pn) > 0;
-			const float underZ = pHit ? (probe[2] - pd) : (pp[2] - 1.5f);
-			// Sample 4 surrounding points (0.55 m away) to detect an elevated box/stall edge above real floor
-			float       minAroundZ = underZ;
+			const bool  pHit = dl.nm_world_raycast(a.world, probe, down, 1.8f, &pd, pn) > 0;
+			const float underZ = pHit ? (probe[2] - pd) : (pp[2] - 1.8f);
+			// Sample 4 surrounding points (0.55 m away) to detect elevated edges & open ground direction
+			float                  minAroundZ = underZ;
+			V3                     openDir{ 0.0f, 0.0f, 0.0f };
 			static constexpr float kOff[4][2]{ { 0.55f, 0.0f }, { -0.55f, 0.0f }, { 0.0f, 0.55f }, { 0.0f, -0.55f } };
 			for (const auto& o : kOff) {
 				const float sp[3]{ pp[0] + o[0], pp[1] + o[1], pp[2] + 0.25f };
 				float       sd = 0.0f, sn[3]{};
 				if (dl.nm_world_raycast(a.world, sp, down, 2.2f, &sd, sn) > 0) {
-					minAroundZ = std::min(minAroundZ, sp[2] - sd);
+					const float sz = sp[2] - sd;
+					if (sz < minAroundZ) {
+						minAroundZ = sz;
+						openDir = { o[0] / 0.55f, o[1] / 0.55f, 0.0f };
+					}
 				}
 			}
-			const bool steepSurface = pHit && pn[2] < 0.78f;
-			const bool elevatedEdge = (underZ - minAroundZ) > 0.28f;
-			const bool suspended = !pHit || (pp[2] - underZ) > 0.38f;
-			const bool wasPerched = a.env.perched;
-			a.env.perched = (steepSurface || elevatedEdge || suspended) && a.env.perchedFor < perchedHoldMax_;
-			if (a.env.perched && !wasPerched) {
-				logger::info("{:08X}: draped on uneven clutter (normal z {:.2f}, drop {:.2f} m): softening limbs to slide off",
-					a_actor->GetFormID(), pHit ? pn[2] : 0.0f, underZ - minAroundZ);
+			const float maxFootZ = std::max(fl[2], fr[2]);
+			const float pelvisAbove = pp[2] - underZ;
+			const float downAge = a.age - a.ragdollAge;
+			const bool  footHooked = downAge >= 0.25f && (maxFootZ > pp[2] + 0.28f) && (pelvisAbove > 0.24f || hd[2] < pp[2] - 0.18f);
+			const bool  suspendedAir = downAge >= 0.35f && std::abs(cv[2]) < 0.65f && (!pHit || pelvisAbove > 0.48f);
+			const bool  wasDangling = a.env.dangling;
+			a.env.dangling = (footHooked || suspendedAir) && a.env.danglingFor < dangleHoldMax_;
+
+			if (a.env.dangling) {
+				if (!wasDangling) {
+					StartDangleStruggle(a.agent, a.world);
+					a.env.dangleNudgeAt = a.age + 0.65f;
+					logger::info("{:08X}: dangling/trapped ({}; pelvis {:.2f} m above floor, foot +{:.2f} m): active arm struggle",
+						a_actor->GetFormID(), footHooked ? "foot hooked" : "suspended", pelvisAbove, maxFootZ - pp[2]);
+				} else if (a.age >= a.env.dangleNudgeAt && a.kicks.size() < 4) {
+					a.env.dangleNudgeAt = a.age + 0.65f;
+					// Gentle pull-free / twist kick on torso toward open ground so a snagged ankle can work loose naturally
+					V3 pushDir = openDir;
+					if (pushDir.x == 0.0f && pushDir.y == 0.0f) {
+						const float ang = Rand(0.0f, 6.2831853f);
+						pushDir = { std::cos(ang), std::sin(ang), 0.0f };
+					}
+					a.kicks.push_back({ kChest, Scl(pushDir, 18.0f), { 0.0f, 0.0f, 0.15f } });
+				}
+				a.env.perched = false;
+			} else {
+				if (wasDangling) {
+					StopMsg(a.agent, a.world, "bodyWrithe");
+					if (a.env.danglingFor >= dangleHoldMax_) {
+						// Safety unstick nudge if Havok wedged a limb past the struggle cap
+						V3 pushDir = openDir;
+						if (pushDir.x == 0.0f && pushDir.y == 0.0f) {
+							pushDir = { 0.0f, 0.0f, 1.0f };
+						}
+						a.kicks.push_back({ 0, Scl(pushDir, 28.0f), {} });
+					}
+					logger::info("{:08X}: dangling ended after {:.1f} s", a_actor->GetFormID(), a.env.danglingFor);
+				}
+				const bool steepSurface = pHit && pn[2] < 0.78f;
+				const bool elevatedEdge = (underZ - minAroundZ) > 0.28f;
+				const bool wasPerched = a.env.perched;
+				a.env.perched = (steepSurface || elevatedEdge) && a.env.perchedFor < perchedHoldMax_;
+				if (a.env.perched && !wasPerched) {
+					logger::info("{:08X}: draped on uneven clutter (normal z {:.2f}, drop {:.2f} m): softening limbs to slide off",
+						a_actor->GetFormID(), pHit ? pn[2] : 0.0f, underZ - minAroundZ);
+				}
 			}
 		} else {
+			if (a.env.dangling) {
+				StopMsg(a.agent, a.world, "bodyWrithe");
+				a.env.dangling = false;
+			}
 			a.env.perched = false;
 		}
 
 		// 3. Stairs / steep slope while down in Skyrim's ragdoll (before limp)
-		if (TorqueMode(a) && !a.env.stairs && !a.env.water && !a.relaxed && hSpeed > 0.7f) {
+		if (TorqueMode(a) && !a.env.stairs && !a.env.water && !a.env.dangling && !a.relaxed && hSpeed > 0.7f) {
 			const float dir[3]{ cv[0] / hSpeed, cv[1] / hSpeed, 0.0f };
 			const float down[3]{ 0.0f, 0.0f, -1.0f };
 			const float p0[3]{ cp[0], cp[1], cp[2] + 0.3f };
@@ -192,19 +269,17 @@ namespace delirium
 		const float footZ = GroundZ(a, pp);
 
 		// 4a. Wall, tall prop, or low waist-high barrier (railing / fence / stall counter / crate) along travel
-		// Probe both pelvis height and thigh/knee height so low crates/boxes/fences don't get missed!
 		float       dist = 0.0f, n[3]{};
 		float       hitFrom[3]{ pp[0], pp[1], pp[2] };
 		bool        obsHit = dl.nm_world_raycast(a.world, hitFrom, dir, 1.05f, &dist, n) > 0 &&
 		                     std::abs(n[2]) < 0.50f && (n[0] * dir[0] + n[1] * dir[1]) < -0.35f;
 		if (!obsHit) {
-			hitFrom[2] = std::max(footZ + 0.42f, pp[2] - 0.35f);  // knee/shin height for low boxes/fences
+			hitFrom[2] = std::max(footZ + 0.42f, pp[2] - 0.35f);
 			obsHit = dl.nm_world_raycast(a.world, hitFrom, dir, 0.90f, &dist, n) > 0 &&
 			         std::abs(n[2]) < 0.50f && (n[0] * dir[0] + n[1] * dir[1]) < -0.35f;
 		}
 		if (obsHit) {
 			const float hp[3]{ hitFrom[0] + dir[0] * dist, hitFrom[1] + dir[1] * dist, hitFrom[2] };
-			// Check if upper chest clears it (low railing / fence / stall counter / crate) -> fallOverWall
 			const float hiFrom[3]{ pp[0], pp[1], pp[2] + 0.52f };
 			float       hiDist = 0.0f, hiN[3]{};
 			const bool  hiClear = dl.nm_world_raycast(a.world, hiFrom, dir, dist + 0.65f, &hiDist, hiN) <= 0 || hiDist > dist + 0.35f;
@@ -213,8 +288,6 @@ namespace delirium
 				float       bDist = 0.0f, bN[3]{};
 				const bool  bHit = dl.nm_world_raycast(a.world, behind, down, 2.6f, &bDist, bN) > 0;
 				const float behindZ = bHit ? (behind[2] - bDist) : (footZ - 3.0f);
-				// Trigger fallOverWall both for railings with a drop AND for low stalls/fences/crates where
-				// there is open space or lower ground on the far side (and moving fast enough to trip over it).
 				const bool  balconyDrop = !bHit || behindZ < footZ - 0.55f;
 				const bool  lowBarrier = hSpeed > 0.85f && dist < 0.85f && behindZ < pp[2] - 0.15f;
 				if (balconyDrop || lowBarrier) {

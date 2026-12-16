@@ -93,6 +93,7 @@ namespace delirium
 	void UnhookUpdate3D();
 	void HookArrows();  // below, with OnArrow (and the arrow/spell/swing handler gates)
 	bool HoldsCombat(const RE::Actor* a_actor);  // body/hold.cpp: held upright, her attacks and casts do nothing
+	void ResetActorAI(RE::Actor* a_actor);       // body/hold.cpp: main-thread stop-moving + reset AI package (prevents remote door activation after pulling NPCs)
 	bool DeadOnFeet(const RE::Actor* a_actor);   // reactions/dying.cpp: killed, still stumbling in Delirium (pinned)
 	void UnhookArrows();
 	void HookPresent();

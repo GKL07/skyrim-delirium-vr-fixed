@@ -313,8 +313,14 @@ namespace delirium
 			float                              dyingStartStrength{ 1.0f };
 			float                              dyingElapsed{};
 			bool                               dyingDecayInit{};
-			// Environment-aware reactions (walls, railings/stalls, drop-offs, stairs, water, perched clutter)
+			// Environment-aware reactions (walls, railings/stalls, drop-offs, stairs, water, perched clutter, dangling)
 			EnvState                           env;
+			// RDR2 Euphoria hit-location death styles & progressive ground slump
+			int                                deathStyle{ 0 };    // 0 = fight/collapse, 1 = staggerFall, 2 = knees, 3 = head flop
+			float                              kneelAt{ -1.0f };   // age to trigger kneel drop during death on feet
+			int                                slumpStage{ 0 };    // 0 = active, 1 = legs relaxed, 2 = torso/arms relaxed, 3 = head/full limp
+			float                              slumpNextAt{ -1.0f };
+			RE::ActorHandle                    killer;
 			std::vector<RE::NiAVObject*>       nodeStack;
 		};
 
@@ -507,20 +513,20 @@ namespace delirium
 		int           tracks_{ 0 };
 		bool          collision_{ true };
 		bool          takeOver_{ true };  // [Ragdoll] bTakeOver
-		float         gain_{ 1.0f };      // [Ragdoll] fTorqueGain
-		float         muscleDamp_{ 1.45f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)
-		float         passiveDamp_{ 6.0f };   // [Ragdoll] fPassiveDamping: viscous joint damping (1/s) even when muscles relax
+		float         gain_{ 0.85f };      // [Ragdoll] fTorqueGain
+		float         muscleDamp_{ 1.75f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)
+		float         passiveDamp_{ 10.0f };  // [Ragdoll] fPassiveDamping: viscous joint damping (1/s) even when muscles relax
 		float         restitution_{ 0.10f };  // [Ragdoll] fRestitution: contact bounce (lower = less rubbery floor/wall bounce)
 		float         limitScale_{ 1.0f };    // [Ragdoll] fLimitScale: global joint ROM multiplier (<1 tightens all joints)
-		float         damp_{ 0.18f };         // [Ragdoll] fJointDamping: Havok joint angular damping per 60 Hz step in TorqueMode
+		float         damp_{ 0.28f };         // [Ragdoll] fJointDamping: Havok joint angular damping per 60 Hz step in TorqueMode
 		bool          show_{ true };      // her meshes read the finished pose (body/show.cpp); `show off` for a before/after check
-		float         friction_{ 0.25f }; // [Ragdoll] fJointFriction: Skyrim's joint friction while Delirium drives (1 = untouched)
+		float         friction_{ 0.38f }; // [Ragdoll] fJointFriction: Skyrim's joint friction while Delirium drives (1 = untouched)
 		bool          matchMass_{ true }; // [Ragdoll] bMatchMass: Skyrim's bodies weigh what Delirium's parts do while it drives
 		bool          matchContact_{ true }; // [Ragdoll] bMatchContact: and grip and bounce as Delirium's parts do
 		// [Hybrid] animation-driven hybrid blending (per-joint activePose targets + physical pre-recovery)
 		bool          hybridBlend_{ true };         // [Hybrid] bEnable
 		bool          hybridMeleeStart_{ true };    // [Hybrid] bStartOnMelee: light/plain melee hits activate non-interrupting hybrid recoil
-		float         hybridMinPush_{ 18.0f };      // [Hybrid] fMinHybridPush: minimum melee push (N s) to start hybrid recoil
+		float         hybridMinPush_{ 10.0f };      // [Hybrid] fMinHybridPush: minimum melee push (N s) to start hybrid recoil
 		float         hybridInterruptPush_{ 75.0f }; // [Hybrid] fInterruptPush: melee push (N s) above which attacks are interrupted (HoldCombat)
 		float         hybridLightWeight_{ 0.72f };  // [Hybrid] fLightWeight: upper-body anim weight on bumps & light hits
 		float         hybridMedWeight_{ 0.35f };    // [Hybrid] fMediumWeight: upper-body anim weight on medium hits
@@ -537,11 +543,12 @@ namespace delirium
 		float         fatigueDecayRate_{ 0.04f };   // [Fatigue] fTraumaDecayRate: limb trauma recovery per second while alive
 		float         fatigueDyingTime_{ 2.2f };    // [Fatigue] fDyingDecayTime: seconds for dying NPCs to gradually lose strength 100% -> 8%
 		float         balanceYield_{ 0.55f };       // [Fatigue] fBalanceYield: gradual pre-fall knee/hip softening as torso tilts past balance
-		// [Environment] walls, low railings/stalls/boxes, drop-offs, stairs, water, and clutter slide-off
+		// [Environment] walls, low railings/stalls/boxes, drop-offs, stairs, water, clutter slide-off, and dangling struggle
 		bool          environment_{ true };         // [Environment] bEnable
 		float         minGroundHold_{ 0.75f };      // [Environment] fMinGroundHold: min seconds held after falling before Skyrim gets her up
 		float         perchedHoldMax_{ 2.0f };      // [Environment] fPerchedHoldMax: extra hold seconds while draped on steep/elevated clutter
 		float         perchedSoftness_{ 0.30f };    // [Environment] fPerchedSoftness: muscle strength multiplier while draped on clutter to slide off
+		float         dangleHoldMax_{ 4.5f };       // [Environment] fDangleHoldMax: max seconds a dangling/trapped NPC struggles before unsticking
 		// [GetUp] seamless Havok-native ragdoll-to-getup blend & Frame-0 lying heading preservation
 		bool          getUpBlend_{ true };          // [GetUp] bEnable
 		float         getUpBlendTime_{ 0.55f };     // [GetUp] fBlendTime: C2-quintic blend duration from exact ragdoll pose into get-up animation
@@ -575,7 +582,7 @@ namespace delirium
 		void EaseJoints(Active& a);
 		void RestoreJoints(Active& a);
 		bool          arrows_{ true };      // [Arrows] bShotReaction
-		float         arrowPush_{ 55.0f };  // [Arrows] fPush: N s at the hit point
+		float         arrowPush_{ 36.0f };  // [Arrows] fPush: N s at the hit point
 		bool          spells_{ true };      // [Spells] bShotReaction
 		float         burnTime_{ 2.5f };    // [Spells] fBurnTime, s
 		float         shockTime_{ 2.0f };   // [Spells] fShockTime, s

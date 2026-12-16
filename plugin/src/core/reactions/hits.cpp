@@ -118,7 +118,12 @@ namespace delirium
 		const bool  hit = a_target && RecentHit(a_target->GetFormID(), 0.5f, last);
 		const float scale = hit ? DamageScale(a_target, last.damage) : 1.0f;
 		b.oomph = std::clamp((scale - oomphFrom_) / (oomphTo_ - oomphFrom_), 0.0f, 1.0f);
-		b.push = arrowPush_ * scale * (1.0f + oomphPush_ * b.oomph) * Rand(1.0f, 1.17f);
+		if (a_kind == kArrow) {
+			// RDR2 arrow/shot tuning: punchy localized jolt + wound-clutch stumble without cannonball-bowling full-HP guards over in 0.4 s
+			b.push = std::min(arrowPush_ * scale * (1.0f + 0.35f * oomphPush_ * b.oomph) * Rand(0.95f, 1.12f), 88.0f);
+		} else {
+			b.push = arrowPush_ * scale * (1.0f + oomphPush_ * b.oomph) * Rand(1.0f, 1.17f);
+		}
 		if (hit) {
 			b.damage = last.damage;
 			b.by = last.from.get();
@@ -317,9 +322,8 @@ namespace delirium
 		if (fl.any(F::kBlocked)) {
 			kind *= meleeBlocked_;
 		}
-		// a heavier weapon hits harder (fists and claws weigh nothing: half the reference)
-		const float weight = w && w->weight > 0.0f ? w->weight : 0.5f * meleeWeightRef_;
-		const float heft = std::clamp(std::sqrt(weight / meleeWeightRef_), meleeHeftMin_, meleeHeftMax_);
+		// a heavier weapon hits harder (VR unarmed punches carry low Skyrim raw damage, so give fists 0.90 heft)
+		const float heft = (w && w->weight > 0.0f) ? std::clamp(std::sqrt(w->weight / meleeWeightRef_), meleeHeftMin_, meleeHeftMax_) : 0.90f;
 		// away from the attacker, bent sideways along the swing's sweep; an overhead chop also pushes down
 		RE::NiPoint3 away = a_target->GetPosition() - by->GetPosition();
 		away.z = 0.0f;
@@ -341,7 +345,11 @@ namespace delirium
 		}
 		d.Unitize();
 		a_dir = d;
-		return meleePush_ * kind * heft * DamageScale(a_target, a_hit.totalDamage) * Rand(0.85f, 1.2f);
+		float push = meleePush_ * kind * heft * DamageScale(a_target, a_hit.totalDamage) * Rand(0.90f, 1.15f);
+		if (!fl.any(F::kBlocked) && (fl.any(F::kPowerAttack) || fl.any(F::kBash))) {
+			push = std::max(push, std::max(flinchBelow_ + 9.0f, 64.0f));
+		}
+		return push;
 	}
 
 	void Engine::OnStagger(RE::Actor* a_target, float a_magnitude, RE::Actor* a_source, bool a_started)

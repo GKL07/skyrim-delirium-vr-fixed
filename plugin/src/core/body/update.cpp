@@ -285,6 +285,10 @@ namespace delirium
 				}
 			}
 			HandleDismemberment(a, a_actor);
+			if (a.death && a.severed != 0) {
+				Release(i, "dismembered (handed to Skyrim/DF)");
+				return;
+			}
 			const float dt = std::clamp(a_delta, 0.0f, 0.1f);
 			++a.calls;
 			a.dtSum += a_delta;
@@ -557,11 +561,52 @@ namespace delirium
 					dl.nm_msg_begin(a.agent, "stayUpright");
 					dl.nm_msg_set_bool(a.agent, "start", 0);
 					dl.nm_msg_send(a.agent, a.world);
-					const float period = Rand(1.0f, 2.0f);
+					const float period = a.deathStyle == 3 ? Rand(0.45f, 0.75f) : Rand(1.0f, 2.0f);
 					dl.nm_msg_begin(a.agent, "shotRelax");
 					dl.nm_msg_set_float(a.agent, "relaxPeriod", period);
 					dl.nm_msg_send(a.agent, a.world);
 					logger::info("{:08X}: dying on her feet: collapsing over {:.1f} s", a_actor->GetFormID(), period);
+				}
+			}
+			if (a.heldDeath && (!a.death || a.pinned) && a.deathStyle == 2 && a.kneelAt >= 0.0f && a.age >= a.kneelAt) {
+				a.kneelAt = -1.0f;
+				if ((a.pinned || !a.knockQueued) && a.flying == 0) {
+					const float hold = Rand(1.2f, 2.1f);
+					const float sit = Rand(0.20f, 0.55f);
+					const float slump = Rand(0.45f, 0.75f);
+					const float side = Rand(0.0f, 1.0f);
+					float       pp[3]{}, pq[4]{};
+					dl.nm_agent_get_part_transform(a.agent, 0, pp, pq);
+					const Q     pelvisQ{ pq[0], pq[1], pq[2], pq[3] };
+					const V3    left = Rot(pelvisQ, { -1.0f, 0.0f, 0.0f });
+					const float fd[3]{ side < 0.5f ? 0.0f : (side < 0.75f ? left.x : -left.x),
+						               side < 0.5f ? 0.0f : (side < 0.75f ? left.y : -left.y), 0.0f };
+					dl.nm_msg_begin(a.agent, "stopAllBehaviours");
+					dl.nm_msg_send(a.agent, a.world);
+					dl.nm_msg_begin(a.agent, "kneel");
+					dl.nm_msg_set_bool(a.agent, "start", 1);
+					dl.nm_msg_set_float(a.agent, "holdTime", hold);
+					dl.nm_msg_set_float(a.agent, "sit", sit);
+					dl.nm_msg_set_float(a.agent, "slump", slump);
+					dl.nm_msg_set_vec3(a.agent, "fallDirection", fd);
+					if (dl.nm_msg_send(a.agent, a.world) < 0) {
+						logger::error("  kneel: {}", LastError());
+					}
+					if (auto by = a.killer.get(); by && by.get() != a_actor) {
+						float look[3]{};
+						LookAt(a, by.get(), look);
+						dl.nm_msg_begin(a.agent, "headLook");
+						dl.nm_msg_set_bool(a.agent, "start", 1);
+						dl.nm_msg_set_vec3(a.agent, "pos", look);
+						dl.nm_msg_set_float(a.agent, "stiffness", 6.0f);
+						dl.nm_msg_set_float(a.agent, "damping", 1.0f);
+						dl.nm_msg_set_bool(a.agent, "alwaysLook", 1);
+						dl.nm_msg_send(a.agent, a.world);
+					}
+					if (a.pinned) {
+						a.pinUntil = std::max(a.pinUntil, a.age + hold + 1.6f);
+					}
+					logger::info("{:08X}: dying on her feet: dropping to knees for {:.1f} s (sit {:.2f}, slump {:.2f})", a_actor->GetFormID(), hold, sit, slump);
 				}
 			}
 			if (a.death && a.ragdolled && !a.relaxed && !a.pinned) {
@@ -588,17 +633,41 @@ namespace delirium
 					dl.nm_msg_send(a.agent, a.world);
 					a.relaxAt = a.age + Rand(1.0f, 2.0f);
 					logger::info("{:08X}: dying: writhe (stiffness {:.1f}, period {:.1f} s) for {:.1f} s", a_actor->GetFormID(), stiff, period, a.relaxAt - a.age);
-				} else if ((!a.writhe || a.writhing) && a.age >= a.relaxAt) {
-					a.relaxed = true;
+				} else if ((!a.writhe || a.writhing) && a.slumpStage == 0 && a.age >= a.relaxAt) {
+					// RDR2 progressive 3-stage slump: legs go limp first -> upper body/arms -> full body
+					a.slumpStage = 1;
+					a.slumpNextAt = a.age + 0.35f;
 					dl.nm_msg_begin(a.agent, "stopAllBehaviours");
 					dl.nm_msg_send(a.agent, a.world);
-					const float relax = Rand(60.0f, 100.0f);
+					const float relax = Rand(75.0f, 95.0f);
 					dl.nm_msg_begin(a.agent, "bodyRelax");
 					dl.nm_msg_set_bool(a.agent, "start", 1);
+					dl.nm_msg_set_string(a.agent, "mask", "lb");
 					dl.nm_msg_set_float(a.agent, "relaxation", relax);
 					dl.nm_msg_set_float(a.agent, "damping", 1.0f);
 					dl.nm_msg_send(a.agent, a.world);
-					logger::info("{:08X}: dying: limp (relaxation {:.0f})", a_actor->GetFormID(), relax);
+					logger::info("{:08X}: dying: progressive slump stage 1/3 (legs, relaxation {:.0f})", a_actor->GetFormID(), relax);
+				} else if (a.slumpStage == 1 && a.age >= a.slumpNextAt) {
+					a.slumpStage = 2;
+					a.slumpNextAt = a.age + 0.35f;
+					const float relax = Rand(75.0f, 95.0f);
+					dl.nm_msg_begin(a.agent, "bodyRelax");
+					dl.nm_msg_set_bool(a.agent, "start", 1);
+					dl.nm_msg_set_string(a.agent, "mask", "ub");
+					dl.nm_msg_set_float(a.agent, "relaxation", relax);
+					dl.nm_msg_set_float(a.agent, "damping", 1.0f);
+					dl.nm_msg_send(a.agent, a.world);
+				} else if (a.slumpStage == 2 && a.age >= a.slumpNextAt) {
+					a.slumpStage = 3;
+					a.relaxed = true;
+					const float relax = Rand(80.0f, 100.0f);
+					dl.nm_msg_begin(a.agent, "bodyRelax");
+					dl.nm_msg_set_bool(a.agent, "start", 1);
+					dl.nm_msg_set_string(a.agent, "mask", "fb");
+					dl.nm_msg_set_float(a.agent, "relaxation", relax);
+					dl.nm_msg_set_float(a.agent, "damping", 1.0f);
+					dl.nm_msg_send(a.agent, a.world);
+					logger::info("{:08X}: dying: progressive slump complete (full limp, relaxation {:.0f})", a_actor->GetFormID(), relax);
 				}
 			}
 			// thrown: no balancer runs in the air, so Delirium never calls it a fall; down is her head near the ground
@@ -624,11 +693,13 @@ namespace delirium
 			// relative to local ground (GroundZ), so NPCs pushed uphill/up stairs still fall cleanly into ragdoll
 			float hd[3]{}, hdq[4]{};
 			dl.nm_agent_get_part_transform(a.agent, kHead, hd, hdq);
-			const bool headLow = (hd[2] - GroundZ(a, hd) < 1.0f) || (fallen && a.offBalance > 1.0f);
+			const float headAbove = hd[2] - GroundZ(a, hd);
+			const bool  headLow = (headAbove < 1.0f) || (fallen && a.offBalance > 1.0f);
 			if (a.pinned) {
 				// dead on her feet: down (as Delirium calls it upright, below), or her time is up: Delirium follows Skyrim's
 				// ragdoll from here, and she dies in Delirium as she lies (the dying plan after a held death)
-				const bool down = (fallen || a.offBalance > 0.25f) && headLow;
+				const bool kneeling = a.deathStyle == 2 && a.kneelAt < 0.0f;
+				const bool down = kneeling ? (headAbove < 0.45f) : ((fallen || a.offBalance > 0.25f) && headLow);
 				if (down || a.age >= a.pinUntil) {
 					Unpin(a, down ? "she is down" : "her time is up");
 					if (a.death) {
@@ -725,7 +796,7 @@ namespace delirium
 			// Hold living falls for at least minGroundHold_ (and while draped on steep/elevated clutter) so
 			// Delirium doesn't drop them 0.5 s after falling onto a box before they slide off and settle naturally.
 			const bool minHeld = a.death || (a.age - a.ragdollAge >= minGroundHold_);
-			const bool settleReady = a.ragdolled && minHeld && !a.env.perched && !a.env.stairs &&
+			const bool settleReady = a.ragdolled && minHeld && !a.env.perched && !a.env.dangling && !a.env.stairs &&
 			                         ke < (a.death ? 0.05f : 0.85f) && (!a.death || a.relaxed) &&
 			                         a.writheAt < 0.0f && a.writheUntil < 0.0f;
 			a.settled = settleReady ? a.settled + dt : 0.0f;
@@ -742,7 +813,7 @@ namespace delirium
 				}
 			}
 			// one body, Skyrim's ragdoll: once it lies still Skyrim takes over (corpse, or its own get-up)
-			if (autoRelease_ && a.settled > (a.death ? 1.0f : 0.40f)) {
+			if (autoRelease_ && a.settled > (a.death ? 1.0f : 0.20f)) {
 				Release(i, a.death ? "settled: the corpse is Skyrim's ragdoll already" : "settled: Skyrim's ragdoll gets up by itself");
 				return;
 			}
@@ -1243,7 +1314,7 @@ namespace delirium
 		if (!dl.nm_agent_set_strength || !dl.nm_agent_set_joint_strengths) {
 			return;
 		}
-		if (!fatigueEnable_ && !a.env.perched && balanceYield_ <= 0.0f) {
+		if (!fatigueEnable_ && !a.env.perched && !a.env.dangling && balanceYield_ <= 0.0f) {
 			if (std::abs(a.fatigueStrength - 1.0f) > 1e-3f) {
 				a.fatigueStrength = 1.0f;
 				dl.nm_agent_set_strength(a.agent, 1.0f);
@@ -1278,8 +1349,11 @@ namespace delirium
 			}
 		}
 		a.fatigueStrength = bodyStr;
-		// When draped over steep/elevated clutter (box, stall counter, railing), temporarily soften muscles so limbs slide off cleanly
-		const float appliedBodyStr = a.env.perched ? std::clamp(bodyStr * perchedSoftness_, 0.12f, 1.0f) : bodyStr;
+		// When draped over steep/elevated clutter (box, stall counter, railing), temporarily soften muscles so limbs slide off cleanly;
+		// when dangling / foot-hooked, keep upper-body strength active so the NPC visibly reaches and struggles with their arms.
+		const float appliedBodyStr = a.env.dangling ? std::max(bodyStr, 0.85f) :
+		                             a.env.perched  ? std::clamp(bodyStr * perchedSoftness_, 0.12f, 1.0f) :
+		                                              bodyStr;
 		dl.nm_agent_set_strength(a.agent, appliedBodyStr);
 
 		std::array<float, 20> js;
@@ -1305,6 +1379,11 @@ namespace delirium
 				applyZone(12, 15, tr.zone[2]);  // Left arm
 				applyZone(16, 19, tr.zone[3]);  // Right arm
 				applyZone(6, 11, tr.zone[4]);   // Torso / neck
+			}
+		}
+		if (a.env.dangling) {
+			for (std::size_t j = 6; j < 20; ++j) {
+				js[j] = std::max(js[j], 0.85f);
 			}
 		}
 		// Gradual pre-fall balance loss: as an upright NPC tilts past ~18 deg or stumbles hard, smoothly soften

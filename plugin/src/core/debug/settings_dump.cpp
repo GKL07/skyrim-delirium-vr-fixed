@@ -61,6 +61,7 @@ namespace delirium
 		f("Environment.fMinGroundHold", minGroundHold_);
 		f("Environment.fPerchedHoldMax", perchedHoldMax_);
 		f("Environment.fPerchedSoftness", perchedSoftness_);
+		f("Environment.fDangleHoldMax", dangleHoldMax_);
 		b("GetUp.bEnable", getUpBlend_);
 		f("GetUp.fBlendTime", getUpBlendTime_);
 		b("Creatures.bDraugr", draugr_);

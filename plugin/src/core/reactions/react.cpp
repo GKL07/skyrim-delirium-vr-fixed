@@ -137,6 +137,9 @@ namespace delirium
 		const bool held = Dying(a_actor);  // the killing blow, held back: she dies on her feet
 		if (held) {
 			a.heldDeath = true;
+			if (b.by && b.by.get() != a_actor) {
+				a.killer = b.by->GetHandle();
+			}
 			if (a.collapseAt < 0.0f) {
 				a.collapseAt = a.age + Rand(collapseMin_, collapseMax_);
 			}
@@ -178,6 +181,16 @@ namespace delirium
 			if (held) {
 				how += ", dying on her feet";
 			}
+			// RDR2 parity: reach for wound + look toward attacker on torso/neck/arm hits (living & dying)
+			if (r >= 0 && part >= 7 && part <= 20) {
+				dl.nm_msg_begin(a.agent, "shot");
+				dl.nm_msg_set_bool(a.agent, "reachForWound", 1);
+				if (sees) {
+					dl.nm_msg_set_bool(a.agent, "useHeadLook", 1);
+					dl.nm_msg_set_vec3(a.agent, "headLook", look);
+				}
+				dl.nm_msg_send(a.agent, a.world);
+			}
 			if (r >= 0 && b.oomph > 0.0f && rule.Has("spin")) {
 				// a harder hit jolts harder: Delirium's shot twists the spine on impact (its shock spin, on any part now), read
 				// on the shot's first tick. No lean on top: any leanInDirection with the shot takes her off her feet (fit-test
@@ -197,6 +210,51 @@ namespace delirium
 			a.shotPelvis = { pp[0], pp[1], pp[2] };
 			a.shotDir = fl > 1e-3f ? V3{ b.dir.x / fl, b.dir.y / fl, 0.0f } : V3{};
 			a.haveShot = fl > 1e-3f;
+			// RDR2 hit-location death styles on standing fatal blows: head/neck flop, leg/pelvis kneel, torso staggerFall/kneel/fight
+			if (r >= 0 && held && rule.Has("collapse") && a.deathStyle == 0) {
+				if (part == 11 || part == 12) {
+					a.deathStyle = 3;
+					a.collapseAt = a.age + 0.15f;
+					how += ", head/neck flop";
+				} else if (part >= 0 && part <= 6) {
+					a.deathStyle = 2;
+					a.kneelAt = a.age + Rand(0.15f, 0.35f);
+					a.collapseAt = -1.0f;
+					how += ", buckling to knees";
+				} else {
+					const float roll = Rand(0.0f, 1.0f);
+					if (roll < 0.45f) {
+						a.deathStyle = 1;
+						const int   steps = static_cast<int>(Rand(3.0f, 5.99f));
+						const float dur = Rand(1.8f, 2.8f);
+						const float lp[3]{ pp[0] + a.shotDir.x * 2.5f, pp[1] + a.shotDir.y * 2.5f, pp[2] };
+						dl.nm_msg_begin(a.agent, "staggerFall");
+						dl.nm_msg_set_bool(a.agent, "start", 1);
+						dl.nm_msg_set_float(a.agent, "lowerBodyStiffness", 11.0f);
+						dl.nm_msg_set_float(a.agent, "lowerBodyStiffnessEnd", 3.0f);
+						dl.nm_msg_set_int(a.agent, "stepsTillStartEnd", steps);
+						dl.nm_msg_set_float(a.agent, "timeStartEnd", dur);
+						dl.nm_msg_set_float(a.agent, "rampTimeToEndValues", 1.5f);
+						dl.nm_msg_set_float(a.agent, "staggerStepProb", 0.65f);
+						dl.nm_msg_set_float(a.agent, "leanInDirMaxF", 0.25f);
+						dl.nm_msg_set_float(a.agent, "leanInDirMaxB", 0.18f);
+						dl.nm_msg_set_vec3(a.agent, "headLookPos", lp);
+						if (dl.nm_msg_send(a.agent, a.world) < 0) {
+							logger::error("  staggerFall: {}", LastError());
+						}
+						a.collapseAt = a.age + dur + 1.2f;
+						if (a.pinned) {
+							a.pinUntil = std::max(a.pinUntil, a.age + dur + 1.5f);
+						}
+						how += fmt::format(", staggerFall ({} steps)", steps);
+					} else if (roll < 0.80f) {
+						a.deathStyle = 2;
+						a.kneelAt = a.age + Rand(0.35f, 0.65f);
+						a.collapseAt = -1.0f;
+						how += ", dropping to knees";
+					}
+				}
+			}
 		} else if (rule.base == "flinch" && sees) {
 			r = dl.nm_agent_task_flinch(a.agent, a.world, nullptr, look);
 			how = "flinch";
@@ -219,7 +277,8 @@ namespace delirium
 			if (rule.Has("headsnap")) {
 				float hp[3]{}, hq[4]{};
 				dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
-				const float w = headWhip_ * want * (0.5f + b.oomph) * rule.Value("headsnap", 1.0f);
+				const float arrowScale = (b.type == kBlowArrow) ? 0.45f : 1.0f;
+				const float w = headWhip_ * want * (0.5f + b.oomph) * rule.Value("headsnap", 1.0f) * arrowScale;
 				const float imp[3]{ w * b.dir.x, w * b.dir.y, w * b.dir.z };
 				dl.nm_agent_apply_push(a.agent, hp, imp);
 				how += fmt::format(", head snaps {:.0f} N s", w);

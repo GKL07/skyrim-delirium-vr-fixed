@@ -398,10 +398,19 @@ namespace delirium
 			}
 		}
 		a->sky.weighed.clear();
-		if (auto act = a->actor.get(); act && act->IsInRagdollState()) {
-			releasedAt_[act->GetFormID()] = std::chrono::steady_clock::now();
-			skip_.push_back(a->actor);  // still in Skyrim's ragdoll (its get-up, or F2): not taken over again
-			g_skip = static_cast<int>(skip_.size());
+		if (auto act = a->actor.get()) {
+			if (!act->IsDead() && g_tasks && (a->knockQueued || a->takeover || (act->GetPosition() - a->origin).Length() > 75.0f)) {
+				g_tasks->AddTask([h = a->actor]() {
+					if (auto a2 = h.get(); a2 && !a2->IsDead()) {
+						ResetActorAI(a2.get());
+					}
+				});
+			}
+			if (act->IsInRagdollState()) {
+				releasedAt_[act->GetFormID()] = std::chrono::steady_clock::now();
+				skip_.push_back(a->actor);  // still in Skyrim's ragdoll (its get-up, or F2): not taken over again
+				g_skip = static_cast<int>(skip_.size());
+			}
 		}
 		dl.nm_agent_destroy(a->agent);
 		dl.nm_world_destroy(a->world);
@@ -428,7 +437,25 @@ namespace delirium
 		if (a_dead) {
 			// Skyrim's death ragdoll: Delirium dies instead (the shot task at no health, InheritVelocity), the corpse is
 			// held still once it lies there
-			if (!a_actor->Get3D(false)) {
+			auto* root = a_actor->Get3D(false);
+			if (!root) {
+				return;
+			}
+			// Never take over a corpse that Dismembering Framework / vanilla decapitation has already dismembered
+			// (prevents TorqueMode/mass edits from duplicating detached limbs).
+			bool dismembered = a_actor->IsLimbGone(RE::BGSBodyPartDefs::LIMB_ENUM::kHead);
+			if (!dismembered) {
+				for (const auto& rp : rig_) {
+					if (auto* b = root->GetObjectByName(rp.ref); b && b->local.scale < 0.05f) {
+						dismembered = true;
+						break;
+					}
+				}
+			}
+			if (dismembered) {
+				skip_.push_back(a_actor->GetHandle());
+				g_skip = static_cast<int>(skip_.size());
+				logger::info("{:08X} '{}': dismembered corpse, left to Skyrim/DF", a_actor->GetFormID(), a_actor->GetName());
 				return;
 			}
 			if (a_actor->AsActorState()->GetLifeState() != RE::ACTOR_LIFE_STATE::kDying) {
