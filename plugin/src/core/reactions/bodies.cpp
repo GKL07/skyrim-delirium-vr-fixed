@@ -178,7 +178,17 @@ namespace delirium
 		}
 		const bool down = a_actor->IsInRagdollState() && !upright;  // dead on her feet: Skyrim's ragdoll, but Delirium has her up
 		if ((down || upright) && vrMeetStrikes_) {
-			Strikes(a_actor, down);
+			// Only scan nearby standing NPCs when this body is actually moving fast enough to strike (or is active in
+			// Delirium); avoids cross-acquiring animation graph BSSpinLocks every frame for resting dead corpses.
+			bool checkStrikes = upright || (FindActive(a_actor) != nullptr);
+			if (!checkStrikes && down) {
+				RE::NiPoint3 lv{};
+				a_actor->GetLinearVelocity(lv);
+				checkStrikes = (lv.SqrLength() * kUnit * kUnit) > 0.5f;
+			}
+			if (checkStrikes) {
+				Strikes(a_actor, down);
+			}
 		}
 		if (!vrMeetWorld_) {
 			return;

@@ -37,7 +37,7 @@ namespace delirium
 	constexpr std::uint32_t       kLeftArmMask = (1u << 13) | (1u << 14) | (1u << 15) | (1u << 16);
 	constexpr std::uint32_t       kRightArmMask = (1u << 17) | (1u << 18) | (1u << 19) | (1u << 20);
 
-	inline std::mt19937                  g_rng{ std::random_device{}() };
+	inline thread_local std::mt19937     g_rng{ std::random_device{}() };
 	inline float                         Rand(float a_lo, float a_hi) { return std::uniform_real_distribution<float>(a_lo, a_hi)(g_rng); }
 
 	// ---- Delirium's C API, loaded at runtime from SKSE/Plugins/SkyrimDelirium/delirium_physics.dll

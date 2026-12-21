@@ -242,8 +242,10 @@ namespace delirium
 		// Fus Ro Dah 13F3A; dragons' and mods' shouts the same way). 0: no shout has it. The shouts read once (hit sink thread)
 		int ShoutWord(const RE::MagicItem* a_magic)
 		{
+			static std::mutex                                    mtx;
 			static std::unordered_map<const RE::MagicItem*, int> words;
 			static bool                                          read = false;
+			std::scoped_lock                                     l(mtx);
 			if (!read) {
 				read = true;
 				if (auto* dh = RE::TESDataHandler::GetSingleton()) {

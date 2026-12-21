@@ -232,7 +232,7 @@ namespace delirium
 		if (!act) {
 			return;
 		}
-		std::scoped_lock al(act->mtx);
+		std::unique_lock al(act->mtx);
 		if (act->released) {
 			return;
 		}
@@ -280,9 +280,9 @@ namespace delirium
 						}
 					}
 				}
-				if (!midAir) {
-					a.knockQueued = true;  // Skyrim's death ragdoll comes on by itself: no knock of ours (pinned deaths too!)
-				}
+				// Skyrim's death ragdoll turns on immediately when an actor dies (even mid-air); TorqueMode takes over
+				// cleanly after the 0.15 s velocity-transfer LeadIn so Havok carries the full airborne arc and weapons.
+				a.knockQueued = true;
 				a.vrExpectPlanck = false;
 				a.vrPlanckDriven = false;
 				a.writheAt = a.writheUntil = -1.0f;
@@ -408,13 +408,29 @@ namespace delirium
 			if (collision_) {
 				// Skyrim's collision was gathered around one spot: thrown far (Fus Ro Dah) she would fly through walls
 				// and out of the map past its edge. Past 40% of the patch, acquire a cached/new shared patch around her.
+				// CRITICAL: unlock act->mtx BEFORE GatherStatic acquires bhkWorld->worldLock (read), because
+				// DriveRagdoll acquires act->mtx while Skyrim/PLANCK holds bhkWorld->worldLock (write) — holding
+				// act->mtx across GatherStatic causes an AB-BA freeze/deadlock!
 				float cp[3]{}, cv[3]{};
 				dl.nm_agent_get_com(a.agent, cp, cv);
 				const RE::NiPoint3 at = a.origin + RE::NiPoint3(cp[0], cp[1], cp[2]) / kUnit;
 				const float        dx = at.x - a.colCenter.x, dy = at.y - a.colCenter.y;
 				if (std::isfinite(at.x + at.y + at.z) &&
 					(dx * dx + dy * dy > 0.16f * colRadius_ * colRadius_ || std::abs(at.z - a.colCenter.z) > 0.4f * colHeight_)) {
-					AddWorld(a, a_actor, at, true);
+					const RE::NiPoint3 fixedOrigin = a.origin;
+					auto*              cell = a_actor->GetParentCell();
+					al.unlock();
+					auto patch = AcquireWorldPatch(cell, at, &fixedOrigin, true);
+					al.lock();
+					if (act->released) {
+						return;
+					}
+					if (patch) {
+						a.worldPatch = std::move(patch);
+						a.world = a.worldPatch->world.get();
+						a.colCenter = a.worldPatch->colCenter;
+						a.flatFloor = !a.worldPatch->hasGround && a.worldPatch->tris == 0;
+					}
 				}
 			}
 			if (a.maxSpeed > 150.0f) {
@@ -455,7 +471,7 @@ namespace delirium
 				}
 			}
 			a.wasBalancing |= balancing;
-			if (a.flying > 0 && (!a.knockQueued || a.takeover || a.ledgeFall || a.airDeath)) {
+			if (a.flying > 0) {
 				float cp[3]{}, cv[3]{};
 				dl.nm_agent_get_com(a.agent, cp, cv);
 				// thrown at something (a wall, a rock, the ground coming up): arms out at it
@@ -711,6 +727,7 @@ namespace delirium
 				} else if (a.slumpStage == 2 && a.age >= a.slumpNextAt) {
 					a.slumpStage = 3;
 					a.relaxed = true;
+					a.relaxedAt = a.age;
 					const float relax = Rand(80.0f, 100.0f);
 					dl.nm_msg_begin(a.agent, "bodyRelax");
 					dl.nm_msg_set_bool(a.agent, "start", 1);
@@ -723,7 +740,7 @@ namespace delirium
 			}
 			// thrown: no balancer runs in the air, so Delirium never calls it a fall; down is her head near real ground
 			bool landed = false;
-			if (a.flying > 0 && (!a.knockQueued || a.takeover || a.ledgeFall || a.airDeath)) {
+			if (a.flying > 0) {
 				float hp[3]{}, hq[4]{};
 				dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
 				float floorZ = 0.0f;
@@ -746,16 +763,13 @@ namespace delirium
 						a.vrExpectPlanck = false;
 						a.vrPlanckDriven = false;
 						a.knockQueued = true;
-						if (a.ragdolled && !a.takeover) {
-							a.ragdollAge = a.age;  // smooth 0.15 s LeadShare blend into TorqueMode on impact (no 179 deg snap)
-						}
 						FreeCombat(a);
 						StopEnv(a, true);
 						float cp2[3]{}, cv2[3]{};
 						dl.nm_agent_get_com(a.agent, cp2, cv2);
 						StartDying(a, { cv2[0], cv2[1], 0.0f }, true);
 					} else if (a.knockQueued) {
-						// Skyrim's own throw: she is in its ragdoll already, only her reaction on the ground is left
+						// Skyrim's own throw (or VR Blast ragdoll): already in Skyrim's ragdoll, only ground reaction left
 						a.flying = 0;
 						if (a.writheFor > 0.0f && !a.death) {
 							a.writheAt = a.age + 0.3f;
@@ -927,7 +941,7 @@ namespace delirium
 			// Delirium doesn't drop them 0.5 s after falling onto a box before they slide off and settle naturally.
 			const bool minHeld = a.death || (a.age - a.ragdollAge >= minGroundHold_);
 			const bool settleReady = a.ragdolled && minHeld && a.flying == 0 && !a.env.perched && !a.env.dangling && !a.env.stairs &&
-			                         ke < (a.death ? 0.05f : 0.85f) && (!a.death || a.relaxed) &&
+			                         ke < (a.death ? 0.35f : 0.85f) && (!a.death || a.relaxed) &&
 			                         a.writheAt < 0.0f && a.writheUntil < 0.0f;
 			a.settled = settleReady ? a.settled + dt : 0.0f;
 			// not while Skyrim's own stagger still runs underneath (the flag itself is ours while held, body/hold.cpp): its clip would show in the fade (Delirium plays the stagger,
@@ -943,7 +957,8 @@ namespace delirium
 				}
 			}
 			// one body, Skyrim's ragdoll: once it lies still Skyrim takes over (corpse, or its own get-up)
-			if (autoRelease_ && a.settled > (a.death ? 1.0f : 0.20f)) {
+			const bool corpseDone = a.death && a.ragdolled && a.relaxed && a.flying == 0 && a.relaxedAt >= 0.0f && (a.age - a.relaxedAt) >= 2.5f && ke < 1.5f;
+			if (autoRelease_ && (a.settled > (a.death ? 0.85f : 0.20f) || corpseDone)) {
 				ReleaseActive(a, a.death ? "settled: the corpse is Skyrim's ragdoll already" : "settled: Skyrim's ragdoll gets up by itself");
 				return;
 			}

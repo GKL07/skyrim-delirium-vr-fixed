@@ -488,6 +488,10 @@ namespace delirium
 		if (!b.inherited && dl.nm_agent_add_velocity(a.agent, dv) < 0) {
 			logger::error("  thrown: {}", LastError());
 		}
+		if (!b.inherited && TorqueMode(a)) {
+			// Already flying in Skyrim's Havok ragdoll (e.g. follow-up Lightning Storm blast): push Skyrim's bodies too
+			a.kicks.push_back({ -1, { b.fly.x * 0.5f, b.fly.y * 0.5f, b.fly.z * 0.5f }, {} });
+		}
 		// the head goes first, the legs swing under: a tumble (a little sideways, random)
 		float hp[3]{}, hq[4]{};
 		dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
@@ -509,6 +513,33 @@ namespace delirium
 		a.lastPushAt = a.age;  // the hit and blast that come with it add nothing more
 		a.lastPush = 1e6f;
 		Reacting(a);
+		// On VR with PLANCK, hand blasted NPCs directly into Skyrim's Havok ragdoll (force 0) so rigid weapons drop
+		// or travel with the real ragdoll instead of staying behind on the ground while ShownPose flies through the air.
+		// The 0.15 s LeadIn transfers Delirium's exact launch velocity + tumble into Havok, then TorqueMode takes over.
+		if (!a.knockQueued && !a.death && vrmods::Planck() && g_tasks) {
+			a.knockQueued = true;
+			a.vrExpectPlanck = false;
+			a.vrPlanckDriven = false;
+			FreeCombat(a);
+			StopEnv(a, true);
+			const RE::NiPoint3 lean(-b.fly.x, -b.fly.y, 0.0f);
+			g_tasks->AddTask([h = a.actor, lean]() {
+				if (auto act = h.get(); act && act->Get3D(false) && !act->IsDisabled() && !act->IsInRagdollState() && Engine::Get().KeepsDown(act.get())) {
+					if (auto* proc = act->GetActorRuntimeData().currentProcess) {
+						auto*      race = act->GetRace();
+						const bool lift = race && race->data.flags.any(RE::RACE_DATA::Flag::kNoKnockdowns) && Engine::Get().Creature(act.get());
+						if (lift) {
+							race->data.flags.reset(RE::RACE_DATA::Flag::kNoKnockdowns);
+						}
+						proc->KnockExplosion(act.get(), KnockSource(act.get(), lean), 0.0f);
+						if (lift) {
+							race->data.flags.set(RE::RACE_DATA::Flag::kNoKnockdowns);
+						}
+						logger::info("{:08X}: blast -> into Skyrim's ragdoll state", act->GetFormID());
+					}
+				}
+			});
+		}
 		static constexpr const char* kModes[]{ "arms windmilling, legs pedalling", "rolled up, legs pedalling", "high fall", "curled up" };
 		logger::info("{:08X}: {}: [{}: {}] thrown {:.1f} m/s along, {:.1f} up, {}{}, tumble {:.0f} N s; writhes {:.1f} s once down ({})", a_actor->GetFormID(),
 			b.what, key, rule.text, along, b.fly.z, kModes[a.flyMode], layer, t, a.writheFor, b.note);

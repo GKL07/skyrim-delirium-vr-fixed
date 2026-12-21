@@ -101,7 +101,7 @@ namespace delirium
 		if (!a.ragdolled || a.takeover) {
 			return a.ragdolled ? 0.0f : 1.0f;
 		}
-		if (a.pinned || a.airDeath) {
+		if (a.pinned) {
 			return 1.0f;
 		}
 		return std::clamp(1.0f - (a.age - a.ragdollAge) / 0.15f, 0.0f, 1.0f);
@@ -109,11 +109,10 @@ namespace delirium
 
 	bool Engine::TorqueMode(const Active& a) const
 	{
-		// F7: Delirium leads the first 0.15 s (the push is Delirium's), then follows. Dead on her feet (pinned) or dying
-		// mid-air from LEAD mode (airDeath && !takeover) it leads until she lands/is down: Skyrim's ragdoll keeps full
-		// Delirium momentum instead of freezing/dropping straight down. Any dismembered corpse skips lead-in immediately
-		// so Dismembering Framework's detached/scaled parts never run visual Show() or velocity steering.
-		return a.ragdolled && !a.pinned && !(a.airDeath && !a.takeover) && (a.takeover || a.severed != 0 || a.age - a.ragdollAge >= 0.15f);
+		// F7 / Blast / mid-air death: Delirium leads the first 0.15 s (transferring full launch/fall velocity into
+		// Skyrim's 18 Havok bodies), then follows via TorqueMode so real Havok physics carries the arc and weapons
+		// with zero detached ShownPose or landing snaps. Only dead-on-feet (pinned) stays in Lead mode until down.
+		return a.ragdolled && !a.pinned && (a.takeover || a.severed != 0 || a.age - a.ragdollAge >= 0.15f);
 	}
 
 	// which of Skyrim's bodies each Delirium part's drive lands on: the body it gives its rotation to, else its position,
@@ -254,6 +253,7 @@ namespace delirium
 		const float     dtClamped = std::clamp(a_dt, 0.0f, 0.05f);
 		const float     h = dtClamped * gain_;
 		const float     df = damp_ > 0.0f ? (1.0f - std::pow(1.0f - std::clamp(damp_, 0.0f, 0.99f), dtClamped * 60.0f)) : 0.0f;
+		const bool      limpCorpse = a.death && a.relaxed;
 		std::vector<V3> dw(n), dv(n);
 		for (int p = 1; p < 21; ++p) {
 			if (a.severed & (1u << p)) {
@@ -264,7 +264,9 @@ namespace delirium
 			if (c < 0 || pb < 0 || c == pb || !std::isfinite(ac[0] + ac[1] + ac[2])) {
 				continue;
 			}
-			V3 want = Scl({ ac[0], ac[1], ac[2] }, h);
+			// Once a corpse reaches full limp, drop active muscle drives (keep only gentle joint damping) so
+			// hands/arms stop micro-twitching at 10+ rad/s and let Havok settle cleanly.
+			V3 want = limpCorpse ? V3{} : Scl({ ac[0], ac[1], ac[2] }, h);
 			if (df > 0.0f) {
 				// tensed muscles: the joint's relative spin (child vs parent) is damped frame-rate-independently each step
 				const auto* wc = reinterpret_cast<const float*>(&a.sky.bodies[c].body->motion.angularVelocity);
@@ -309,31 +311,33 @@ namespace delirium
 				dv[pb] = Add(dv[pb], cross(wp, Sub({ cp[0], cp[1], cp[2] }, piv)));
 			}
 		}
-		for (int p = 0; p < 21; ++p) {
-			if (a.severed & (1u << p)) {
-				continue;
-			}
-			const int    k = a.sky.partBody[p];
-			const float* e = a.ext.data() + p * 3;
-			if (k >= 0 && std::isfinite(e[0] + e[1] + e[2])) {
-				V3          turn = Scl(mul(inv[k], { e[0], e[1], e[2] }), h);
-				const float tl = len(turn);
-				a.extMax = std::max(a.extMax, tl);
-				if (tl > kMaxExtTurn) {
-					turn = Scl(turn, kMaxExtTurn / tl);
+		if (!limpCorpse) {
+			for (int p = 0; p < 21; ++p) {
+				if (a.severed & (1u << p)) {
+					continue;
 				}
-				dw[k] = Add(dw[k], turn);
+				const int    k = a.sky.partBody[p];
+				const float* e = a.ext.data() + p * 3;
+				if (k >= 0 && std::isfinite(e[0] + e[1] + e[2])) {
+					V3          turn = Scl(mul(inv[k], { e[0], e[1], e[2] }), h);
+					const float tl = len(turn);
+					a.extMax = std::max(a.extMax, tl);
+					if (tl > kMaxExtTurn) {
+						turn = Scl(turn, kMaxExtTurn / tl);
+					}
+					dw[k] = Add(dw[k], turn);
+				}
 			}
-		}
-		for (int p = 0; p < 21; ++p) {
-			if (a.severed & (1u << p)) {
-				continue;
-			}
-			const int    k = a.sky.partBody[p];
-			const float* d = a.drv.data() + p * 6;
-			if (k >= 0 && std::isfinite(d[0] + d[1] + d[2])) {
-				const float im = reinterpret_cast<const float*>(&a.sky.bodies[k].body->motion.inertiaAndMassInv)[3];
-				dv[k] = Add(dv[k], Scl({ d[0], d[1], d[2] }, im * h));
+			for (int p = 0; p < 21; ++p) {
+				if (a.severed & (1u << p)) {
+					continue;
+				}
+				const int    k = a.sky.partBody[p];
+				const float* d = a.drv.data() + p * 6;
+				if (k >= 0 && std::isfinite(d[0] + d[1] + d[2])) {
+					const float im = reinterpret_cast<const float*>(&a.sky.bodies[k].body->motion.inertiaAndMassInv)[3];
+					dv[k] = Add(dv[k], Scl({ d[0], d[1], d[2] }, im * h));
+				}
 			}
 		}
 		// blows on her while down: the push on the body it hit, and the spin about its centre from where it hit

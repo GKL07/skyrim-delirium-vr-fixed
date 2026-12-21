@@ -237,6 +237,7 @@ namespace delirium
 			RE::FormID                         pinId{};     // as registered for DeadOnFeet
 			float                              collapseAt{ -1.0f };  // age: dying on her feet, she stops fighting it and goes down
 			float                              relaxAt{};   // age: when the next dying step (writhe end / limp) comes
+			float                              relaxedAt{ -1.0f };  // age: when progressive slump reached full limp
 			float                              dyingAt{ -1.0f };  // age: when she died (the shot plays before any writhe)
 			int                                lastType{ -1 }, lastElement{ -1 };  // her last blow's type and element ([Reactions] die rows)
 			float                              dieAmp{ -1.0f }, diePeriod{ -1.0f };  // her death writhe's size and s per cycle (-1: random)
