@@ -297,6 +297,7 @@ namespace delirium
 		a.env.teeter = false;
 		a.env.stairs = false;
 		AddLimbTrauma(a_actor, part, b.damage, push);
+		ApplyLimbInjuries(a, a_actor);
 		Reacting(a);
 		logger::info("{:08X}: {} in the {}{}: {}{}, push {:.0f} N s (wanted {:.0f}; {}) along {:.2f} {:.2f} {:.2f}{}{}", a_actor->GetFormID(), b.what,
 			rig_[static_cast<std::size_t>(part)].name, b.exact ? "" : " (no point: the chest)", how,
@@ -376,6 +377,7 @@ namespace delirium
 		}
 		if (!a.death) {
 			AddLimbTrauma(a_actor, part, b.damage, push);
+			ApplyLimbInjuries(a, a_actor);
 		}
 		a.blend = 1.0f;
 		a.blendingOut = false;

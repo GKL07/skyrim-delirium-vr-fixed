@@ -52,16 +52,9 @@ namespace delirium
 			a.heldActor = a_actor;
 			a.skyStagger = st->IsStaggered();
 			a.skyStaggerLeft = a.skyStagger ? mh->unk2DC : 0.0f;
-			// whatever she was doing stops now: a channelled spell (Flames), a drawn bow, a swing on its way, or a queued door activation
+			// whatever she was doing stops now: a channelled spell (Flames), a drawn bow, a swing on its way
 			a_actor->InterruptCast(false);
 			a_actor->NotifyAnimationGraph("attackStop");
-			if (g_tasks) {
-				g_tasks->AddTask([h = a.actor]() {
-					if (auto act = h.get(); act && !act->IsDead()) {
-						ResetActorAI(act.get());
-					}
-				});
-			}
 			SetHeld(a_actor, true);
 			logger::info("{:08X}: combat held (Skyrim's stagger {}, {:.2f} s left)", a_actor->GetFormID(), a.skyStagger ? "running" : "not running", a.skyStaggerLeft);
 		} else if (a.skyStagger) {
@@ -81,13 +74,16 @@ namespace delirium
 			return;
 		}
 		// Exact VR offsets cross-referenced with PLANCK (offsets.cpp): stops active movement/door procedures
-		// and resets AI package evaluation so pulled-away NPCs can't activate doors from across the street.
+		// so pulled-away non-combat NPCs can't activate doors from across the street. Never call EvaluatePackage
+		// on an NPC in combat (that resets Skyrim's combat package and makes them endlessly re-equip/draw weapons).
 		using StopMovingFn = void (*)(RE::Actor*, float);
 		using EvalPkgFn = void (*)(RE::Actor*, bool, bool);
 		static REL::Relocation<StopMovingFn> stopMoving{ REL::VariantID(36972, 37997, 0x608C10) };
 		static REL::Relocation<EvalPkgFn>    evalPkg{ REL::VariantID(36407, 37401, 0x5E3990) };
 		stopMoving(a_actor, 1.0f);
-		evalPkg(a_actor, false, true);
+		if (!a_actor->IsInCombat()) {
+			evalPkg(a_actor, false, true);
+		}
 	}
 
 	void Engine::FreeCombat(Active& a)

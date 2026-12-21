@@ -274,8 +274,8 @@ namespace delirium
 						}
 					}
 				}
-				if (!midAir && !a.pinned) {
-					a.knockQueued = true;  // Skyrim's death ragdoll comes on by itself: no knock of ours
+				if (!midAir) {
+					a.knockQueued = true;  // Skyrim's death ragdoll comes on by itself: no knock of ours (pinned deaths too!)
 				}
 				a.vrExpectPlanck = false;
 				a.vrPlanckDriven = false;
@@ -295,6 +295,7 @@ namespace delirium
 					// SE v3.1 fix: died mid-air (blast, Fus Ro Dah, cliff drop): keep full airborne momentum with
 					// smartFall instead of running a standing shot / deathPush mid-air; ground dying starts on impact.
 					a.airDeath = true;
+					a.relaxAt = a.age + 99.0f;
 					StopEnv(a, true);
 					dl.nm_msg_begin(a.agent, "stopAllBehaviours");
 					dl.nm_msg_send(a.agent, a.world);
@@ -653,7 +654,7 @@ namespace delirium
 					logger::info("{:08X}: dying on her feet: dropping to knees for {:.1f} s (sit {:.2f}, slump {:.2f})", a_actor->GetFormID(), hold, sit, slump);
 				}
 			}
-			if (a.death && a.ragdolled && !a.relaxed && !a.pinned) {
+			if (a.death && a.ragdolled && !a.relaxed && !a.pinned && !a.airDeath) {
 				if (a.writhe && !a.writhing && ((fallen && a.age - a.dyingAt >= dyingReact_) || a.age >= a.relaxAt)) {
 					a.writhing = true;
 					dl.nm_msg_begin(a.agent, "stopAllBehaviours");
@@ -739,8 +740,8 @@ namespace delirium
 						a.vrExpectPlanck = false;
 						a.vrPlanckDriven = false;
 						a.knockQueued = true;
-						if (a.ragdolled) {
-							a.ragdollAge = a.age - 0.15f;  // hand immediately to TorqueMode on impact with full velocity
+						if (a.ragdolled && !a.takeover) {
+							a.ragdollAge = a.age;  // smooth 0.15 s LeadShare blend into TorqueMode on impact (no 179 deg snap)
 						}
 						FreeCombat(a);
 						StopEnv(a, true);
@@ -787,6 +788,7 @@ namespace delirium
 				if (overLedge) {
 					Unpin(a, "fell off a ledge");
 					a.airDeath = true;
+					a.relaxAt = a.age + 99.0f;
 					a.flying = 1;
 					a.flyMode = 2;
 					a.ledgeFall = true;
@@ -997,7 +999,7 @@ namespace delirium
 		AfterPoseImpl(a, a_actor, a_postPhysics);
 		// the skeleton's top node as it gets drawn: SmoothRoot turns it from here on the next pose copy
 		if (auto* top = a_actor->Get3D(false); top && Same3D(a, a_actor)) {
-			if (!a.haveDrawnRoot || !a.knockQueued) {
+			if (!a.haveDrawnRoot || (!a.knockQueued && !a.ragdolled)) {
 				// upright the top node is Skyrim's; ragdolled SmoothRoot keeps this up to date
 				a.drawnRootQ = FromMat(top->world.rotate);
 				a.drawnRootT = top->world.translate;
@@ -1006,8 +1008,8 @@ namespace delirium
 			}
 			// COM as this pose copy left it (ours or Skyrim's ragdoll pose): AfterRootMove holds it there
 			a.comWorld = a.com->world;
-			a.haveCom = a.knockQueued && !TorqueMode(a);
-			if (a.haveCom && a.ragdolled && a.traceN < 100) {
+			a.haveCom = (a.knockQueued || a.ragdolled) && !TorqueMode(a);
+			if (trace_ && a.haveCom && a.ragdolled && a.traceN < 100) {
 				logger::info("    copy {:.3f} {}: COM {:.1f} {:.1f} {:.1f}, top {:.1f} {:.1f} {:.1f}", a.age, a_postPhysics ? "post" : "pre ", a.comWorld.translate.x,
 					a.comWorld.translate.y, a.comWorld.translate.z, top->world.translate.x, top->world.translate.y, top->world.translate.z);
 			}
@@ -1063,6 +1065,13 @@ namespace delirium
 		{
 			++a.poses;
 			if (higgsHeld) {
+				Unshow(a);
+				return;
+			}
+			// Never run WriteBones or ShownPose on a Dismembering Framework severed skeleton (even on the frame
+			// DF severs the limb before the next AfterAnimation tick runs).
+			if (a.severed != 0 || ScanSevered(a, a_actor) != 0) {
+				a.severed |= ScanSevered(a, a_actor);
 				Unshow(a);
 				return;
 			}
@@ -1123,11 +1132,11 @@ namespace delirium
 			std::array<Q, 21>  rot;
 			// the live animation only from a real pre-physics pose copy: on a filler or post-physics frame the bones
 			// hold our own/ragdoll pose, not the raw animation
-			const bool follow = followAnimation_ && !a.knockQueued && !a.filling && (!a_postPhysics || !vrmods::Planck());
+			const bool follow = followAnimation_ && !a.knockQueued && !a.ragdolled && !a.filling && (!a_postPhysics || !vrmods::Planck());
 			if (follow) {
 				PartsFromBones(a, pos, rot, nullptr);
 			}
-			if (a.knockQueued) {
+			if (a.knockQueued || a.ragdolled) {
 				// SmoothRoot refreshes the top node's world even when it leaves it where Skyrim put it: the skeleton below
 				// has to follow before WriteBones reads it (a stale NPC Root left the pelvis ~5 cm off)
 				SmoothRoot(a, a_actor, true, nullptr);
@@ -1151,7 +1160,7 @@ namespace delirium
 			// trace, through F7's lead-in: Skyrim's pose (from its bodies) vs ours, relative to the pelvis = the jump the
 			// switch to Skyrim's bodies will show
 			std::array<RE::NiTransform, 21> sky{}, skyC{};
-			const bool                      gap = a_postPhysics && a.ragdolled && a.traceN < 100;
+			const bool                      gap = trace_ && a_postPhysics && a.ragdolled && a.traceN < 100;
 			const bool                      dump = gap && a.age - a.ragdollAge > 0.12f && !a.dumped;
 			if (dump) {
 				for (std::size_t i = 0; i < 21; ++i) {
@@ -1388,13 +1397,40 @@ namespace delirium
 				w[j] *= hitScale;
 			}
 		}
+		// Release traumatized/wounded limbs from stiff animation tracking so crippled arms droop and wounded legs buckle visibly
+		if (fatigueEnable_) {
+			std::array<float, 5> zones{};
+			bool                 haveTrauma = false;
+			{
+				std::scoped_lock tl(traumaLock_);
+				if (const auto it = trauma_.find(a_actor->GetFormID()); it != trauma_.end()) {
+					zones = it->second.zone;
+					haveTrauma = true;
+				}
+			}
+			if (haveTrauma) {
+				auto relaxW = [&](std::size_t lo, std::size_t hi, float t) {
+					if (t > 0.05f) {
+						const float k = std::clamp(1.0f - 0.85f * t, 0.10f, 1.0f);
+						for (std::size_t j = lo; j <= hi; ++j) {
+							w[j] *= k;
+						}
+					}
+				};
+				relaxW(0, 2, zones[0]);    // Left leg
+				relaxW(3, 5, zones[1]);    // Right leg
+				relaxW(12, 15, zones[2]);  // Left arm
+				relaxW(16, 19, zones[3]);  // Right arm
+				relaxW(6, 11, zones[4]);   // Torso / neck
+			}
+		}
 		dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, hybridStiff_);
 		a.hybridActive = true;
 	}
 
 	void Engine::AddLimbTrauma(RE::Actor* a_actor, int a_part, float a_damage, float a_push)
 	{
-		if (!fatigueEnable_ || !a_actor || a_part <= 0 || a_part >= 21) {
+		if (!fatigueEnable_ || !a_actor || a_part < 0 || a_part >= 21) {
 			return;
 		}
 		int z = -1;
@@ -1406,16 +1442,18 @@ namespace delirium
 			z = 2;  // Left arm
 		} else if (a_part >= 17 && a_part <= 20) {
 			z = 3;  // Right arm
-		} else if (a_part >= 7 && a_part <= 12) {
-			z = 4;  // Torso / neck / head
+		} else if (a_part == 0 || (a_part >= 7 && a_part <= 12)) {
+			z = 4;  // Pelvis / gut / torso / neck
 		}
 		if (z < 0) {
 			return;
 		}
 		auto*       av = a_actor->AsActorValueOwner();
 		const float maxHp = av ? std::max(av->GetPermanentActorValue(RE::ActorValue::kHealth), 40.0f) : 100.0f;
-		const float dmgShare = a_damage > 0.0f ? (a_damage / maxHp) : (a_push > 40.0f ? 0.05f : 0.02f);
-		const float add = std::clamp(dmgShare * fatigueTraumaScale_, 0.0f, 0.55f);
+		const float dmgShare = a_damage > 0.0f ? (a_damage / maxHp) : (a_push > 40.0f ? 0.12f : 0.06f);
+		// Ensure every solid strike/arrow to a limb leaves a noticeable physical wound in 1-2 hits (even on high-HP enemies)
+		const float floorAdd = (a_damage >= 5.0f || a_push >= 30.0f) ? 0.22f : 0.08f;
+		const float add = std::clamp(std::max(dmgShare * fatigueTraumaScale_, floorAdd), 0.0f, 0.55f);
 		if (add <= 0.001f) {
 			return;
 		}
@@ -1433,11 +1471,42 @@ namespace delirium
 			tr.zone[static_cast<std::size_t>(z)] = cur;
 			tr.lastUpdate = now;
 		}
-		static constexpr const char* kZoneNames[5]{ "left leg", "right leg", "left arm", "right arm", "torso/neck" };
-		if (prev < 0.35f && cur >= 0.35f) {
+		static constexpr const char* kZoneNames[5]{ "left leg", "right leg", "left arm", "right arm", "torso/gut" };
+		if ((prev < 0.20f && cur >= 0.20f) || (prev < 0.50f && cur >= 0.50f)) {
 			logger::info("{:08X}: limb trauma: {} weakened to {:.0f}% strength", a_actor->GetFormID(), kZoneNames[z],
 				(1.0f - cur) * 100.0f);
 		}
+	}
+
+	void Engine::ApplyLimbInjuries(Active& a, RE::Actor* a_actor)
+	{
+		if (!fatigueEnable_ || !a_actor || !a.agent || !a.world) {
+			return;
+		}
+		std::array<float, 5> zones{};
+		{
+			std::scoped_lock tl(traumaLock_);
+			const auto       it = trauma_.find(a_actor->GetFormID());
+			if (it == trauma_.end()) {
+				return;
+			}
+			zones = it->second.zone;
+		}
+		// SE v3.1 native Euphoria 'injury' messages: makes wounded legs visibly limp/buckle, wounded arms droop,
+		// and gut/spine hits fold inward across the balancer and shot controllers (not just motor gain scaling).
+		auto sendInjury = [&](const char* a_mask, float a_amt) {
+			if (a_amt > 0.05f) {
+				dl.nm_msg_begin(a.agent, "injury");
+				dl.nm_msg_set_string(a.agent, "mask", a_mask);
+				dl.nm_msg_set_float(a.agent, "amount", std::clamp(a_amt, 0.0f, 0.90f));
+				dl.nm_msg_send(a.agent, a.world);
+			}
+		};
+		sendInjury("ll", zones[0]);
+		sendInjury("lr", zones[1]);
+		sendInjury("ul", zones[2]);
+		sendInjury("ur", zones[3]);
+		sendInjury("us", zones[4] * 0.85f);
 	}
 
 	void Engine::UpdateFatigue(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt)

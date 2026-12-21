@@ -794,7 +794,7 @@ namespace delirium
 			}
 			if (a_after) {
 				const auto [over, overBody] = a.sky.Reapply();
-				if (a.ragdolled && !TorqueMode(a) && a.traceN < 100) {
+				if (trace_ && a.ragdolled && !TorqueMode(a) && a.traceN < 100) {
 					logger::info("    kf {:.3f}: Skyrim's driver changed a body's velocity by up to {:.2f} m/s ({})", a.age, over, overBody);
 				}
 				return;
@@ -832,7 +832,7 @@ namespace delirium
 			}
 			// on her feet with her bodies in Skyrim's world, and F7's first 0.15 s down (the push is Delirium's): the
 			// velocities that carry each body onto Delirium's pose in one step
-			if (a.ragdolled && a.traceN < 100) {
+			if (trace_ && a.ragdolled && a.traceN < 100) {
 				const auto [miss, missBody] = a.sky.Missed();
 				logger::info("    kf {:.3f}: dt {:.4f}, bodies ended up to {:.3f} m from where the last step sent them ({})", a.age, a_dt, miss, missBody);
 			}
@@ -988,7 +988,7 @@ namespace delirium
 			}
 			const V3           j = Add({ p[0], p[1], p[2] }, Rot({ q[0], q[1], q[2], q[3] }, a.anchor[0]));
 			const RE::NiPoint3 want = a.origin + RE::NiPoint3(j.x, j.y, j.z) / kUnit;
-			if (a.knockQueued) {
+			if (a.knockQueued || a.ragdolled) {
 				// ragdolled, Skyrim turns the skeleton root back and forth every frame: COM takes its rotation from our
 				// pelvis instead, so nothing below it (spine, arms, fingers, hair, armour) depends on the root's heading
 				const RE::NiMatrix3 pelvis = ToMat(Mul({ q[0], q[1], q[2], q[3] }, rig_[0].offset));

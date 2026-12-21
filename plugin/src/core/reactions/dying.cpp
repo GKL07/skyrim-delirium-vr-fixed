@@ -80,8 +80,25 @@ namespace delirium
 		const float worldFloor = 0.05f * std::max(a.scale, 0.25f);
 		for (std::size_t i = 0; i < 21; ++i) {
 			const auto* n = a.ref[i];
-			if (n && (n->local.scale < 0.05f || n->world.scale < worldFloor || n->GetAppCulled())) {
+			if (!n) {
+				continue;
+			}
+			if (n->local.scale < 0.05f || n->world.scale < worldFloor || n->GetAppCulled()) {
 				mask |= (1u << i);
+			}
+		}
+		// Also check DF stump/dismemberment marker nodes on the actor's 3D root (DF sometimes swaps biped armor
+		// slots and attaches DF_* gore/stump nodes without scaling the skeleton bone itself to 0).
+		if (mask == 0 && a_actor) {
+			if (auto* root = a_actor->Get3D(false)) {
+				if (auto* rn = root->AsNode()) {
+					for (const auto& ch : rn->GetChildren()) {
+						if (ch && ch->name.c_str() && (std::strstr(ch->name.c_str(), "DF_") != nullptr || std::strstr(ch->name.c_str(), "Dismember") != nullptr)) {
+							mask |= kHeadSeverMask;
+							break;
+						}
+					}
+				}
 			}
 		}
 		// propagate down the part hierarchy (kParent[i] < i for every i > 0)
@@ -91,6 +108,25 @@ namespace delirium
 			}
 		}
 		return mask;
+	}
+
+	void Engine::ReleaseDismembered(RE::Actor* a_actor)
+	{
+		if (!a_actor) {
+			return;
+		}
+		MarkSkipped(a_actor->GetFormID());
+		auto act = FindActive(a_actor);
+		if (!act) {
+			return;
+		}
+		std::scoped_lock al(act->mtx);
+		if (act->released) {
+			return;
+		}
+		act->severed |= kHeadSeverMask;
+		act->airDeath = false;
+		ReleaseActive(*act, "dismembered by DF (Blood Spray)");
 	}
 
 	void Engine::HandleDismemberment(Active& a, RE::Actor* a_actor)

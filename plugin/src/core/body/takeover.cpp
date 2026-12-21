@@ -251,6 +251,7 @@ namespace delirium
 			dl.nm_msg_begin(act->agent, a_takeover ? "catchFall" : "bodyBalance");
 			dl.nm_msg_set_bool(act->agent, "start", 1);
 			dl.nm_msg_send(act->agent, act->world);
+			ApplyLimbInjuries(*act, a_actor);
 		}
 		act->takeover = a_takeover;
 		act->death = a_death;
@@ -544,9 +545,9 @@ namespace delirium
 		}
 		a.sky.weighed.clear();
 		if (auto act = a.actor.get()) {
-			if (!act->IsDead() && g_tasks && (a.knockQueued || a.takeover || (act->GetPosition() - a.origin).Length() > 75.0f)) {
+			if (!act->IsDead() && !act->IsInCombat() && g_tasks && (a.knockQueued || a.takeover || (act->GetPosition() - a.origin).Length() > 100.0f)) {
 				g_tasks->AddTask([h = a.actor]() {
-					if (auto a2 = h.get(); a2 && !a2->IsDead()) {
+					if (auto a2 = h.get(); a2 && !a2->IsDead() && !a2->IsInCombat()) {
 						ResetActorAI(a2.get());
 					}
 				});

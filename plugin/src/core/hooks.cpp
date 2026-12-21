@@ -282,11 +282,19 @@ namespace delirium
 			{
 				// (its projectile is 0 in this setup: what hit is known by the source, a bow or a spell, and the impact)
 				if (a_event && a_event->target) {
-					// trace: every hit
 					auto* sf = RE::TESForm::LookupByID(a_event->source);
-					logger::info("hit: target {:08X} cause {:08X} source {:08X} ('{}', type {}) projectile {:08X} flags {:X}", a_event->target->GetFormID(),
-						a_event->cause ? a_event->cause->GetFormID() : 0, a_event->source, sf ? sf->GetName() : "", sf ? static_cast<int>(sf->GetFormType()) : -1,
-						a_event->projectile, static_cast<int>(a_event->flags.underlying()));
+					const char* srcName = sf ? sf->GetName() : "";
+					// Dismembering Framework emits 'Blood Spray' projectiles from the severed actor (even when DF
+					// hides the severed limb via biped stump armor without scaling the bone to 0). Release immediately!
+					if (a_event->cause && srcName && std::strstr(srcName, "Blood Spray") != nullptr) {
+						if (auto* ca = a_event->cause->As<RE::Actor>()) {
+							Engine::Get().ReleaseDismembered(ca);
+						}
+					} else {
+						logger::info("hit: target {:08X} cause {:08X} source {:08X} ('{}', type {}) projectile {:08X} flags {:X}", a_event->target->GetFormID(),
+							a_event->cause ? a_event->cause->GetFormID() : 0, a_event->source, srcName ? srcName : "", sf ? static_cast<int>(sf->GetFormType()) : -1,
+							a_event->projectile, static_cast<int>(a_event->flags.underlying()));
+					}
 				}
 				if (!a_event || !a_event->target || a_event->flags.any(RE::TESHitEvent::Flag::kHitBlocked)) {
 					return RE::BSEventNotifyControl::kContinue;

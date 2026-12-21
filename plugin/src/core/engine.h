@@ -147,6 +147,8 @@ namespace delirium
 		void ThrowStep(RE::Actor* a_actor);  // every animation update: the throw being measured
 		// her killing blow (Character::KillImpl, before Skyrim's): true holds the death back, at 1 health, for up to
 		// [Deaths] fDyingTime s: she dies on her feet in Delirium (wounded shot, stagger, collapse), then really dies
+		// Dismembering Framework blood spray / dismember event: release and skip the actor immediately
+		void ReleaseDismembered(RE::Actor* a_actor);
 		bool OnKill(RE::Actor* a_actor, RE::Actor* a_attacker, float a_damage, bool a_sendEvent, bool a_ragdollInstant);
 		[[nodiscard]] bool  GetUpBlendEnabled() const { return getUpBlend_; }
 		[[nodiscard]] float GetUpBlendTime() const { return getUpBlendTime_; }
@@ -494,6 +496,7 @@ namespace delirium
 		void  SetIncomingPose(Active& a, const std::array<V3, 21>& pos, const std::array<Q, 21>& rot);
 		void  UpdateHybridBlend(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt);
 		void  AddLimbTrauma(RE::Actor* a_actor, int a_part, float a_damage, float a_push);
+		void  ApplyLimbInjuries(Active& a, RE::Actor* a_actor);
 		void  UpdateFatigue(Active& a, RE::Actor* a_actor, bool a_balancing, bool a_fallen, float a_ke, float a_dt);
 		void  StepEnv(Active& a, RE::Actor* a_actor, float a_dt);
 		void  StopEnv(Active& a, bool a_keepWater = false);
@@ -583,9 +586,9 @@ namespace delirium
 		bool          fatigueEnable_{ true };       // [Fatigue] bEnable
 		float         fatigueMinHealth_{ 0.42f };   // [Fatigue] fMinHealthStrength: whole-body muscle strength near 0% HP
 		float         fatigueStaminaWeight_{ 0.25f }; // [Fatigue] fStaminaWeight: strength loss at 0% stamina (0..0.6)
-		float         fatigueTraumaScale_{ 1.8f };  // [Fatigue] fLimbTraumaScale: trauma added per hit relative to damage/maxHP
-		float         fatigueMaxWeakness_{ 0.80f }; // [Fatigue] fMaxLimbWeakness: max per-limb strength loss (0.80 -> down to 20% strength)
-		float         fatigueDecayRate_{ 0.04f };   // [Fatigue] fTraumaDecayRate: limb trauma recovery per second while alive
+		float         fatigueTraumaScale_{ 2.8f };  // [Fatigue] fLimbTraumaScale: trauma added per hit relative to damage/maxHP
+		float         fatigueMaxWeakness_{ 0.85f }; // [Fatigue] fMaxLimbWeakness: max per-limb strength loss (0.85 -> down to 15% strength)
+		float         fatigueDecayRate_{ 0.025f };  // [Fatigue] fTraumaDecayRate: limb trauma recovery per second while alive
 		float         fatigueDyingTime_{ 2.2f };    // [Fatigue] fDyingDecayTime: seconds for dying NPCs to gradually lose strength 100% -> 8%
 		float         balanceYield_{ 0.55f };       // [Fatigue] fBalanceYield: gradual pre-fall knee/hip softening as torso tilts past balance
 		// [Environment] walls, low railings/stalls/boxes, drop-offs, stairs, water, clutter slide-off, and dangling struggle
