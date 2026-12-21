@@ -30,27 +30,26 @@ namespace delirium
 		if ((!fastDrop && !deepDrop) || drop > fallen || !Eligible(a_actor, "high fall", true)) {
 			return;
 		}
+		const auto id = a_actor->GetFormID();
+		if (FindActive(a_actor) || IsSkipped(id)) {
+			return;
+		}
 		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			if (p->actor.get().get() == a_actor) {
-				return;
-			}
-		}
-		for (auto& h : skip_) {
-			if (h.get().get() == a_actor) {
-				return;
-			}
-		}
-		if (std::ranges::find(noFallBody_, a_actor->GetFormID()) != noFallBody_.end()) {
+		if (FindActive(a_actor) || IsSkipped(id)) {
 			return;
 		}
-		logger::info("{:08X} '{}': falling {:.1f} m so far ({:.2f} s in the air, vz {:.1f} m/s): cliff tumble", a_actor->GetFormID(), a_actor->GetName(), drop, cc->fallTime, vz);
+		if (std::ranges::find(noFallBody_, id) != noFallBody_.end()) {
+			return;
+		}
+		logger::info("{:08X} '{}': falling {:.1f} m so far ({:.2f} s in the air, vz {:.1f} m/s): cliff tumble", id, a_actor->GetName(), drop, cc->fallTime, vz);
 		// Pass a_forDeath=true so cliff falls work at any distance and don't lock into upright PLANCK/FollowActor mode.
-		if (!Activate(a_actor, false, false, true)) {
-			noFallBody_.push_back(a_actor->GetFormID());  // no Delirium body for this skeleton: not tried again
+		std::unique_lock<std::recursive_mutex> al;
+		auto                                   act = Activate(a_actor, al, false, false, true);
+		if (!act) {
+			noFallBody_.push_back(id);  // no Delirium body for this skeleton: not tried again
 			return;
 		}
-		auto& a = *active_.back();
+		auto& a = *act;
 		// Ensure all parts carry the actor's real walking/falling momentum (works forward & backward off a cliff)
 		const float vx = vel.x * kUnit, vy = vel.y * kUnit;
 		const float vh = std::sqrt(vx * vx + vy * vy);

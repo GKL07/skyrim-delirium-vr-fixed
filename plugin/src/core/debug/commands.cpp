@@ -108,10 +108,9 @@ namespace delirium
 				if (auto* a = actor(1)) {
 					{
 						std::scoped_lock l(lock_);
-						for (std::size_t i = active_.size(); i-- > 0;) {
-							if (active_[i]->actor.get().get() == a) {
-								Release(i, "reset");
-							}
+						if (auto act = FindActive(a)) {
+							std::scoped_lock al(act->mtx);
+							ReleaseActive(*act, "reset");
 						}
 					}
 					auto*       player = RE::PlayerCharacter::GetSingleton();
@@ -289,9 +288,11 @@ namespace delirium
 				}
 			} else if (w[0] == "status") {
 				std::scoped_lock l(lock_);
-				logger::info("status: ready {}, {} active", ready_, active_.size());
-				for (const auto& a : active_) {
-					auto act = a->actor.get();
+				const auto       snap = SnapshotActive();
+				logger::info("status: ready {}, {} active (cap {})", ready_, snap.size(), maxActive_);
+				for (const auto& a : snap) {
+					std::scoped_lock al(a->mtx);
+					auto             act = a->actor.get();
 					logger::info("  {:08X}: age {:.1f} s, knocked {}, in ragdoll {}", act ? act->GetFormID() : 0, a->age, a->knockQueued,
 						act && act->IsInRagdollState());
 				}
@@ -358,8 +359,9 @@ namespace delirium
 		}
 		std::scoped_lock l(lock_);
 		if (a_key == releaseKey_) {
-			for (std::size_t i = active_.size(); i-- > 0;) {
-				Release(i, "release key");
+			for (auto& act : SnapshotActive()) {
+				std::scoped_lock al(act->mtx);
+				ReleaseActive(*act, "release key");
 			}
 			return;
 		}
@@ -367,14 +369,16 @@ namespace delirium
 			logger::info("push key: no living NPC under the crosshair (or selected in the console)");
 			return;
 		}
-		for (auto& a : active_) {
-			if (a->actor.get().get() == target) {
-				Push(*a, target);
+		if (auto act = FindActive(target)) {
+			std::scoped_lock al(act->mtx);
+			if (!act->released) {
+				Push(*act, target);
 				return;
 			}
 		}
-		if (Activate(target)) {
-			Push(*active_.back(), target);
+		std::unique_lock<std::recursive_mutex> al;
+		if (auto act = Activate(target, al)) {
+			Push(*act, target);
 		}
 	}
 

@@ -371,10 +371,13 @@ namespace delirium
 							}
 							Tri(wa, wb, wc);
 							++st.triangles;
-							// Skyrim Havok treats mesh triangles (fences, railings, walls, logs, doors) as double-sided,
-							// while Delirium collides one-sided (+n only). Emit a 4 mm-backed reverse face for vertical/sloped
-							// obstacles so NPCs cannot noclip through the backface of thin fences, logs, or walls.
-							if (std::abs(n.z) < 0.78f && !Full()) {
+							// Skyrim Havok treats thin mesh triangles (fences, railings, walls, logs, doors) as double-sided,
+							// while Delirium collides one-sided (+n only). Emit a 4 mm-backed reverse face ONLY for steep
+							// non-terrain/non-ground obstacles so NPCs cannot noclip through thin fences or walls without
+							// doubling thousands of hillside/terrain triangles.
+							const bool isGround = curLayer == RE::COL_LAYER::kTerrain || curLayer == RE::COL_LAYER::kGround ||
+							                      curLayer == RE::COL_LAYER::kStairHelper || curLayer == RE::COL_LAYER::kCollisionBox;
+							if (!isGround && std::abs(n.z) < 0.55f && !Full()) {
 								const P off = n * (0.004f / toMetres);
 								Tri(wa - off, wc - off, wb - off);
 								++st.triangles;

@@ -12,11 +12,14 @@ namespace delirium
 		if (!Eligible(a_target, a_blow.what, !a_blow.shot)) {
 			return;
 		}
-		std::scoped_lock l(lock_);
-		Active*          act = nullptr;
-		for (auto& p : active_) {
-			if (p->actor.get().get() == a_target) {
-				act = p.get();
+		std::scoped_lock                       l(lock_);
+		std::unique_lock<std::recursive_mutex> al;
+		auto                                   act = FindActive(a_target);
+		if (act) {
+			al = std::unique_lock(act->mtx);
+			if (act->released) {
+				al.unlock();
+				act.reset();
 			}
 		}
 		if (act && (act->knockQueued || act->death)) {
@@ -30,17 +33,17 @@ namespace delirium
 			if (a_target->IsInRagdollState()) {
 				using K = RE::KNOCK_STATE_ENUM;
 				const auto ks = a_target->AsActorState()->GetKnockState();
-				const bool letGo = releasedAt_.contains(a_target->GetFormID());
+				bool       letGo = false;
+				{
+					std::scoped_lock sl(skipLock_);
+					letGo = releasedAt_.contains(a_target->GetFormID());
+				}
 				if (letGo && !a_target->IsDead() && ks != K::kNormal && ks != K::kQueued && ks != K::kGetUp &&
 					a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kParalysis) <= 0.0f) {
-					std::erase_if(skip_, [&](const RE::ActorHandle& h) {
-						auto x = h.get();
-						return !x || x.get() == a_target;
-					});
-					g_skip = static_cast<int>(skip_.size());
+					UnmarkSkipped(a_target->GetFormID());
 					logger::info("{:08X}: {} while lying in Skyrim's ragdoll (knock state {}): taken back", a_target->GetFormID(), a_blow.what, static_cast<int>(ks));
-					if (Activate(a_target, true)) {
-						DownHit(*active_.back(), a_target, a_blow);
+					if (auto a2 = Activate(a_target, al, true)) {
+						DownHit(*a2, a_target, a_blow);
 					}
 					return;
 				}
@@ -69,10 +72,10 @@ namespace delirium
 					return;
 				}
 			}
-			if (!Activate(a_target)) {
+			act = Activate(a_target, al);
+			if (!act) {
 				return;
 			}
-			act = active_.back().get();
 		}
 		ReactOn(*act, a_target, a_blow);
 	}

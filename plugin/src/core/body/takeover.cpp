@@ -30,38 +30,79 @@ namespace delirium
 		}
 	}
 
-	bool Engine::Activate(RE::Actor* a_actor, bool a_takeover, bool a_death, bool a_forDeath)
+	bool Engine::FreeCapSlot(RE::Actor* a_for)
+	{
+		if (!AtActiveCap()) {
+			return true;
+		}
+		// Prefer evicting the oldest corpse already settled/dying, then the farthest settled living NPC
+		std::shared_ptr<Active> victim;
+		float                   bestScore = -1.0f;
+		const auto              pc = RE::PlayerCharacter::GetSingleton();
+		const RE::NiPoint3      refPos = a_for ? a_for->GetPosition() : (pc ? pc->GetPosition() : RE::NiPoint3{});
+		for (auto& cand : SnapshotActive()) {
+			std::scoped_lock al(cand->mtx);
+			if (cand->released) {
+				continue;
+			}
+			float score = cand->age;
+			if (cand->death) {
+				score += cand->relaxed ? 2000.0f : 500.0f;
+			} else if (cand->ragdolled) {
+				score += 100.0f;
+			}
+			if (auto a = cand->actor.get()) {
+				score += (a->GetPosition() - refPos).Length() * 0.05f;
+			}
+			if (score > bestScore) {
+				bestScore = score;
+				victim = cand;
+			}
+		}
+		if (!victim) {
+			return !AtActiveCap();
+		}
+		std::scoped_lock al(victim->mtx);
+		ReleaseActive(*victim, "active cap");
+		return !AtActiveCap();
+	}
+
+	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, bool a_takeover, bool a_death, bool a_forDeath)
 	{
 		if (vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
 			logger::info("{:08X}: held by HIGGS (or just let go), left alone", a_actor->GetFormID());
-			return false;
+			return nullptr;
+		}
+		if (AtActiveCap() && !FreeCapSlot(a_actor)) {
+			logger::info("{:08X}: active limit ({}) reached, left to Skyrim", a_actor->GetFormID(), maxActive_);
+			return nullptr;
 		}
 		auto* root = a_actor->Get3D(false);
 		if (!root) {
-			return false;
+			return nullptr;
 		}
 		bool expectPlanck = false;
 		if (!a_takeover && !a_death && !a_forDeath && !a_actor->IsInRagdollState() && vrmods::Planck()) {
 			bool nearPlayer = true;
 			if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
-				// PLANCK's default activeRagdollStartDistance is 50 m; require PLANCK's ragdoll within 45 m so
-				// nearby upright NPCs never fall back to visual-only Show() (which desyncs weapons/hitboxes/VR hands).
-				nearPlayer = (a_actor->GetPosition() - pc->GetPosition()).Length() * kUnit < 45.0f;
+				// Require PLANCK's active ragdoll within close VR melee/grab distance (12 m) so nearby upright NPCs
+				// stay 100% locked to VR hands/weapons/hitboxes, while distant archers/enemies (>12 m) still react.
+				nearPlayer = (a_actor->GetPosition() - pc->GetPosition()).Length() * kUnit < 12.0f;
 			}
 			if (nearPlayer) {
 				if (!world::HasBodiesInWorld(a_actor)) {
 					logger::info("{:08X} '{}': upright activation skipped (PLANCK active ragdoll not in Havok world)",
 						a_actor->GetFormID(), a_actor->GetName());
-					return false;
+					return nullptr;
 				}
 				expectPlanck = true;
 			}
 		}
 		HookUpdate3D(a_actor);
-		auto act = std::make_unique<Active>();
+		auto act = std::make_shared<Active>();
+		act->formId = a_actor->GetFormID();
 		act->vrExpectPlanck = expectPlanck;
 		act->actor = a_actor->GetHandle();
-		act->origin = a_actor->GetPosition();
 		act->root.reset(root);
 		auto* race = a_actor->GetRace();
 		act->looseBones = race && Creature(a_actor);
@@ -71,18 +112,29 @@ namespace delirium
 			act->jb[i] = Node(root, rig_[i].jointB, act->looseBones);
 			if (!act->ref[i] || !act->ja[i] || !act->jb[i]) {
 				logger::warn("{:08X}: no bone for {} ({})", a_actor->GetFormID(), rig_[i].name, rig_[i].ref);
-				return false;
+				return nullptr;
 			}
 			if (act->ref[i]->local.scale < 0.05f || act->ref[i]->GetAppCulled()) {
 				logger::info("{:08X} '{}': already dismembered ({}), left to Skyrim/DF", a_actor->GetFormID(), a_actor->GetName(), rig_[i].name);
-				return false;
+				return nullptr;
 			}
 		}
 		act->com = Node(root, "NPC COM [COM ]");
 		if (!act->com || !act->com->parent) {
 			logger::warn("{:08X}: no NPC COM bone", a_actor->GetFormID());
-			return false;
+			return nullptr;
 		}
+		// Acquire (or reuse) a shared immutable world collision patch for nearby NPCs before building the agent
+		auto patch = AcquireWorldPatch(a_actor->GetParentCell(), a_actor->GetPosition(), nullptr, false);
+		if (!patch || !patch->world) {
+			logger::error("world: failed to create NmWorld");
+			return nullptr;
+		}
+		act->worldPatch = std::move(patch);
+		act->world = act->worldPatch->world.get();
+		act->origin = act->worldPatch->origin;
+		act->colCenter = act->worldPatch->colCenter;
+		act->flatFloor = !act->worldPatch->hasGround && act->worldPatch->tris == 0;
 		act->comInPelvis = act->ref[0]->world.rotate.Transpose() * act->com->world.rotate;
 		// the NPC's size (race height, NPC weight scale): the body and the rig offsets are for a scale-1 skeleton
 		act->scale = std::clamp(act->ref[0]->world.scale, 0.3f, 3.0f);
@@ -94,10 +146,9 @@ namespace delirium
 		std::array<V3, 21> pos;
 		std::array<Q, 21>  rot;
 		std::string        detail;
-		const float        gap = PartsFromBones(*act, pos, rot, &detail);
-		logger::info("{:08X}: joint vs bone gap, worst {:.3} m:{}", a_actor->GetFormID(), gap, detail);
-		// the pose for replaying offline (fit-test REPLAY=): per part, ref bone world rotation rows and the joint bones' positions
-		{
+		const float        gap = PartsFromBones(*act, pos, rot, trace_ ? &detail : nullptr);
+		if (trace_) {
+			logger::info("{:08X}: joint vs bone gap, worst {:.3} m:{}", a_actor->GetFormID(), gap, detail);
 			auto rel = [&](RE::NiAVObject* n) {
 				const auto w = (n->world.translate - act->origin) * kUnit;
 				return V3{ w.x, w.y, w.z };
@@ -119,10 +170,11 @@ namespace delirium
 		}
 		const float heading = a_actor->data.angle.z;  // forward = (sin, cos)
 		const float yaw = std::atan2(std::cos(heading), std::sin(heading)) - rigYaw_;
-		const float zero[3]{};
+		const RE::NiPoint3 relActor = (a_actor->GetPosition() - act->origin) * kUnit;
+		const float spawnAt[3]{ relActor.x, relActor.y, relActor.z };
 		if (fit) {
 			// her size is in it already (her own bones); the agent keeps its own copy
-			act->agent = dl.nm_agent_create(fit, zero, yaw, 0.3f);
+			act->agent = dl.nm_agent_create(fit, spawnAt, yaw, 0.3f);
 			dl.nm_build_destroy(fit);
 		} else if (std::abs(act->scale - 1.0f) > 1e-3f) {
 			// a copy of the body at the NPC's size (mass by volume); the agent keeps its own copy
@@ -131,22 +183,20 @@ namespace delirium
 			NmBuild* sized = dl.nm_build_scale(build_, len.data(), act->scale * act->scale * act->scale);
 			if (!sized) {
 				logger::error("scale {:.2}: {}", act->scale, LastError());
-				return false;
+				return nullptr;
 			}
-			act->agent = dl.nm_agent_create(sized, zero, yaw, 0.3f);
+			act->agent = dl.nm_agent_create(sized, spawnAt, yaw, 0.3f);
 			dl.nm_build_destroy(sized);
 		} else {
-			act->agent = dl.nm_agent_create(build_, zero, yaw, 0.3f);
+			act->agent = dl.nm_agent_create(build_, spawnAt, yaw, 0.3f);
 		}
-		act->world = dl.nm_world_create();
-		if (!act->agent || !act->world) {
+		if (!act->agent) {
 			logger::error("agent: {}", LastError());
-			return false;
+			return nullptr;
 		}
 		dl.nm_agent_set_damping(act->agent, muscleDamp_);
 		dl.nm_agent_set_passive_damping(act->agent, passiveDamp_);
 		dl.nm_agent_set_restitution(act->agent, restitution_);
-		AddWorld(*act, a_actor, act->origin, false);
 		{
 			// the agent starts in its build's standing stance: kept, each part in its parent's frame, for StandingLegs
 			std::array<V3, 21> rp;
@@ -207,64 +257,137 @@ namespace delirium
 		act->knockQueued = a_takeover;  // Skyrim's ragdoll state is already on: no knock of our own
 		logger::info("{:08X} '{}': active{}; scale {:.2}, pelvis at {:.2} m, head at {:.2} m, heading {:.2}", a_actor->GetFormID(), a_actor->GetName(),
 			a_takeover ? " (took over Skyrim's ragdoll)" : "", act->scale, pos[0].z, pos[kHead].z, heading);
-		active_.push_back(std::move(act));
-		g_count = static_cast<int>(active_.size());
-		return true;
+		a_actorLock = std::unique_lock(act->mtx);
+		{
+			std::unique_lock wl(activeMapLock_);
+			activeById_[act->formId] = act;
+			g_count = static_cast<int>(activeById_.size());
+		}
+		return act;
 	}
 
-	void Engine::AddWorld(Active& a, RE::Actor* a_actor, const RE::NiPoint3& a_center, bool a_quiet)
+	std::shared_ptr<Engine::WorldPatch> Engine::AcquireWorldPatch(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_center, const RE::NiPoint3* a_fixedOrigin,
+		bool a_quiet)
 	{
-		// Skyrim's own collision around a_center (floors, walls, stairs, terrain, rocks, trees), in metres from the
-		// NPC's origin; a flat floor at its feet if there is none (first world only)
-		a.colCenter = a_center;
-		bool        ground = false;
-		std::size_t tris = 0;
-		if (collision_) {
-			const auto t0 = std::chrono::steady_clock::now();
+		constexpr auto        kPatchTtl = std::chrono::seconds(15);
+		constexpr std::size_t kMaxCachedPatches = 16;
+		const auto            now = std::chrono::steady_clock::now();
+		const RE::FormID      cellId = a_cell ? a_cell->GetFormID() : 0;
+
+		if (collision_ && a_cell) {
+			std::scoped_lock wl(worldCacheLock_);
+			std::erase_if(worldCache_, [&](const std::shared_ptr<WorldPatch>& p) { return now - p->builtAt > kPatchTtl; });
+			const float maxHorizSq = 0.16f * colRadius_ * colRadius_;  // within 40% of patch radius
+			const float maxVert = 0.4f * colHeight_;
+			for (std::size_t i = worldCache_.size(); i-- > 0;) {
+				auto& p = worldCache_[i];
+				if (p->cellId != cellId || p->radius != colRadius_ || p->height != colHeight_ || p->maxTris != colMaxTris_) {
+					continue;
+				}
+				const float dx = a_center.x - p->colCenter.x, dy = a_center.y - p->colCenter.y;
+				if (dx * dx + dy * dy > maxHorizSq || std::abs(a_center.z - p->colCenter.z) > maxVert) {
+					continue;
+				}
+				if (a_fixedOrigin) {
+					if ((p->origin - *a_fixedOrigin).Length() > 1.0f) {
+						continue;
+					}
+				} else {
+					if (!p->hasGround || (p->origin - a_center).Length() > 0.5f * colRadius_) {
+						continue;
+					}
+				}
+				auto hit = p;
+				if (i + 1 < worldCache_.size()) {
+					worldCache_.erase(worldCache_.begin() + static_cast<std::ptrdiff_t>(i));
+					worldCache_.push_back(hit);
+				}
+				if (!a_quiet || trace_) {
+					logger::info("world: cached Skyrim collision ({} triangles, shared)", hit->tris);
+				}
+				return hit;
+			}
+		}
+
+		auto w = std::shared_ptr<NmWorld>(dl.nm_world_create(), [](NmWorld* p) {
+			if (p && dl.nm_world_destroy) {
+				dl.nm_world_destroy(p);
+			}
+		});
+		if (!w) {
+			return nullptr;
+		}
+		const RE::NiPoint3 origin = a_fixedOrigin ? *a_fixedOrigin : a_center;
+		auto               patch = std::make_shared<WorldPatch>();
+		patch->cellId = cellId;
+		patch->origin = origin;
+		patch->colCenter = a_center;
+		patch->radius = colRadius_;
+		patch->height = colHeight_;
+		patch->maxTris = colMaxTris_;
+		patch->world = std::move(w);
+		patch->builtAt = now;
+
+		bool ok = false;
+		if (collision_ && a_cell) {
+			const auto  t0 = std::chrono::steady_clock::now();
 			Tris        mesh;
 			GatherStats st;
-			const bool  ok = GatherStatic(a_actor->GetParentCell(), a_center, a.origin, colRadius_, colHeight_, colMaxTris_, mesh, st);
+			ok = GatherStatic(a_cell, a_center, origin, colRadius_, colHeight_, colMaxTris_, mesh, st);
 			if (ok && mesh.Count() > 0) {
-				if (dl.nm_world_add_mesh(a.world, mesh.pos.data(), static_cast<std::int32_t>(mesh.pos.size() / 3), mesh.idx.data(),
+				if (dl.nm_world_add_mesh(patch->world.get(), mesh.pos.data(), static_cast<std::int32_t>(mesh.pos.size() / 3), mesh.idx.data(),
 						static_cast<std::int32_t>(mesh.Count()), nullptr) < 0) {
 					logger::error("world mesh: {}", LastError());
 				}
 			}
-			tris = static_cast<std::size_t>(std::max(0, dl.nm_world_triangle_count(a.world)));
+			patch->tris = static_cast<std::size_t>(std::max(0, dl.nm_world_triangle_count(patch->world.get())));
+			const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			if (a_quiet) {
-				// Only add a fallback floor if Skyrim returned literally 0 triangles (prevents spawning an
-				// invisible 200 m flat skywalk extending past cliff/ledge edges when real collision exists).
-				const bool floor = tris == 0;
-				if (floor) {
-					dl.nm_world_add_floor(a.world, 0, 0, 0, 100.0f);
-				}
-				const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-				logger::info("  world re-gathered around the body ({:.1f} ms): {} triangles{}", ms, tris, floor ? ", flat floor kept" : "");
-				return;
-			}
-			// what is under the pelvis, and which way it faces (also check a small ring for cliff/bridge lips)
-			const float down[3]{ 0, 0, -1.0f };
-			float       dist = 0, n[3]{};
-			static constexpr float kRing[5][2]{ { 0.0f, 0.0f }, { 0.45f, 0.0f }, { -0.45f, 0.0f }, { 0.0f, 0.45f }, { 0.0f, -0.45f } };
-			if (tris > 0) {
-				for (const auto& o : kRing) {
-					const float from[3]{ o[0], o[1], 1.0f };
-					if (dl.nm_world_raycast(a.world, from, down, 6.0f, &dist, n) > 0) {
-						ground = true;
-						break;
+				logger::info("  world re-gathered around the body ({:.1f} ms): {} triangles", ms, patch->tris);
+			} else {
+				const RE::NiPoint3 rel = (a_center - origin) * kUnit;
+				const float        down[3]{ 0, 0, -1.0f };
+				float              dist = 0, n[3]{};
+				static constexpr float kRing[5][2]{ { 0.0f, 0.0f }, { 0.45f, 0.0f }, { -0.45f, 0.0f }, { 0.0f, 0.45f }, { 0.0f, -0.45f } };
+				if (patch->tris > 0) {
+					for (const auto& o : kRing) {
+						const float from[3]{ rel.x + o[0], rel.y + o[1], rel.z + 1.0f };
+						if (dl.nm_world_raycast(patch->world.get(), from, down, 6.0f, &dist, n) > 0) {
+							patch->hasGround = true;
+							break;
+						}
 					}
 				}
+				logger::info("world: {} ({:.1f} ms): {} bodies, {} shapes, {} triangles kept ({} mesh tris, {} boxes, {} hulls, {} boxed, {} culled, {} over cap, {} other layers){}{}",
+					ok ? "Skyrim collision" : "no Havok world", ms, st.bodies, st.shapes, patch->tris, st.triangles, st.boxes, st.hulls, st.fallbacks, st.culled,
+					st.capped, st.skippedLayer,
+					patch->hasGround ? fmt::format("; ground {:.2} m below the feet+1m, normal {:.2} {:.2} {:.2}", dist, n[0], n[1], n[2]) : "; no ground under the pelvis",
+					st.unknown.empty() ? "" : "; boxed:" + st.unknown);
 			}
-			const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-			logger::info("world: {} ({:.1f} ms): {} bodies, {} shapes, {} triangles kept ({} mesh tris, {} boxes, {} hulls, {} boxed, {} culled, {} over cap, {} other layers){}{}",
-				ok ? "Skyrim collision" : "no Havok world", ms, st.bodies, st.shapes, tris, st.triangles, st.boxes, st.hulls, st.fallbacks, st.culled,
-				st.capped, st.skippedLayer, ground ? fmt::format("; ground {:.2} m below the feet+1m, normal {:.2} {:.2} {:.2}", dist, n[0], n[1], n[2]) : "; no ground under the pelvis",
-				st.unknown.empty() ? "" : "; boxed:" + st.unknown);
 		}
-		if (tris == 0) {
-			a.flatFloor = true;
-			dl.nm_world_add_floor(a.world, 0, 0, 0, 100.0f);
-			logger::info("world: flat floor at the feet (empty collision)");
+		// Only spawn a fallback flat floor when Skyrim returned 0 triangles (prevents 200 m invisible skywalks past cliff edges)
+		if (patch->tris == 0) {
+			dl.nm_world_add_floor(patch->world.get(), 0, 0, 0, 100.0f);
+			if (!a_quiet) {
+				logger::info("world: flat floor at the feet (empty collision)");
+			}
+		} else if (collision_ && ok) {
+			std::scoped_lock wl(worldCacheLock_);
+			if (worldCache_.size() >= kMaxCachedPatches) {
+				worldCache_.erase(worldCache_.begin());
+			}
+			worldCache_.push_back(patch);
+		}
+		return patch;
+	}
+
+	void Engine::AddWorld(Active& a, RE::Actor* a_actor, const RE::NiPoint3& a_center, bool a_quiet)
+	{
+		if (auto patch = AcquireWorldPatch(a_actor->GetParentCell(), a_center, &a.origin, a_quiet)) {
+			a.worldPatch = std::move(patch);
+			a.world = a.worldPatch->world.get();
+			a.colCenter = a.worldPatch->colCenter;
+			a.flatFloor = !a.worldPatch->hasGround && a.worldPatch->tris == 0;
 		}
 	}
 
@@ -388,47 +511,59 @@ namespace delirium
 		dl.nm_agent_set_incoming_transforms(a.agent, tf.data(), 21);
 	}
 
-	void Engine::Release(std::size_t a_i, const char* a_why)
+	void Engine::ReleaseActive(Active& a, const char* a_why)
 	{
-		auto& a = active_[a_i];
-		if (a->vrLoggedPlanck) {
-			logger::info("released ({}) after {:.1} s (PLANCK drives: {}, vrPlanckDriven: {})", a_why, a->age, a->drives, a->vrPlanckDriven);
-		} else {
-			logger::info("released ({}) after {:.1} s", a_why, a->age);
+		if (a.released.exchange(true)) {
+			return;
 		}
-		Unshow(*a);  // her meshes read her bones again (body/show.cpp)
-		FreeCombat(*a);
-		Unpin(*a, "let go");
-		RestoreJoints(*a);
-		for (std::size_t k = 0; k < a->sky.weighed.size(); ++k) {
-			if (auto* body = a->sky.weighed[k]) {
-				std::memcpy(&body->motion.inertiaAndMassInv, a->sky.bodies[k].massInv.data(), sizeof(a->sky.bodies[k].massInv));
-				if (k < a->sky.material.size()) {
-					body->material.friction = a->sky.material[k][0];
-					body->material.restitution = a->sky.material[k][1];
+		{
+			std::unique_lock wl(activeMapLock_);
+			if (const auto it = activeById_.find(a.formId); it != activeById_.end() && it->second.get() == &a) {
+				activeById_.erase(it);
+			}
+			g_count = static_cast<int>(activeById_.size());
+		}
+		if (a.vrLoggedPlanck) {
+			logger::info("released ({}) after {:.1} s (PLANCK drives: {}, vrPlanckDriven: {})", a_why, a.age, a.drives, a.vrPlanckDriven);
+		} else {
+			logger::info("released ({}) after {:.1} s", a_why, a.age);
+		}
+		Unshow(a);  // her meshes read her bones again (body/show.cpp)
+		FreeCombat(a);
+		Unpin(a, "let go");
+		RestoreJoints(a);
+		for (std::size_t k = 0; k < a.sky.weighed.size(); ++k) {
+			if (auto* body = a.sky.weighed[k]) {
+				std::memcpy(&body->motion.inertiaAndMassInv, a.sky.bodies[k].massInv.data(), sizeof(a.sky.bodies[k].massInv));
+				if (k < a.sky.material.size()) {
+					body->material.friction = a.sky.material[k][0];
+					body->material.restitution = a.sky.material[k][1];
 				}
 				body->RemoveReference();
 			}
 		}
-		a->sky.weighed.clear();
-		if (auto act = a->actor.get()) {
-			if (!act->IsDead() && g_tasks && (a->knockQueued || a->takeover || (act->GetPosition() - a->origin).Length() > 75.0f)) {
-				g_tasks->AddTask([h = a->actor]() {
+		a.sky.weighed.clear();
+		if (auto act = a.actor.get()) {
+			if (!act->IsDead() && g_tasks && (a.knockQueued || a.takeover || (act->GetPosition() - a.origin).Length() > 75.0f)) {
+				g_tasks->AddTask([h = a.actor]() {
 					if (auto a2 = h.get(); a2 && !a2->IsDead()) {
 						ResetActorAI(a2.get());
 					}
 				});
 			}
 			if (act->IsInRagdollState()) {
+				std::scoped_lock sl(skipLock_);
 				releasedAt_[act->GetFormID()] = std::chrono::steady_clock::now();
-				skip_.push_back(a->actor);  // still in Skyrim's ragdoll (its get-up, or F2): not taken over again
+				skip_.insert(act->GetFormID());  // still in Skyrim's ragdoll (its get-up, or F2): not taken over again
 				g_skip = static_cast<int>(skip_.size());
 			}
 		}
-		dl.nm_agent_destroy(a->agent);
-		dl.nm_world_destroy(a->world);
-		active_.erase(active_.begin() + static_cast<std::ptrdiff_t>(a_i));
-		g_count = static_cast<int>(active_.size());
+		if (a.agent) {
+			dl.nm_agent_destroy(a.agent);
+			a.agent = nullptr;
+		}
+		a.world = nullptr;
+		a.worldPatch.reset();
 	}
 
 	// Every NPC's animation update comes through here, so any way into Skyrim's ragdoll is seen the frame it starts:
@@ -436,16 +571,13 @@ namespace delirium
 	// velocities Skyrim's push gave the ragdoll bodies (InheritVelocity), and keeps it until Skyrim's get-up, like F7.
 	void Engine::TryTakeOver(RE::Actor* a_actor, bool a_dead)
 	{
-		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			if (p->actor.get().get() == a_actor) {
-				return;
-			}
+		const auto id = a_actor->GetFormID();
+		if (FindActive(a_actor) || IsSkipped(id)) {
+			return;
 		}
-		for (auto& h : skip_) {
-			if (h.get().get() == a_actor) {
-				return;
-			}
+		std::scoped_lock l(lock_);
+		if (FindActive(a_actor) || IsSkipped(id)) {
+			return;
 		}
 		if (a_dead) {
 			// Skyrim's death ragdoll: Delirium dies instead (the shot task at no health, InheritVelocity), the corpse is
@@ -459,30 +591,33 @@ namespace delirium
 			bool dismembered = a_actor->IsLimbGone(RE::BGSBodyPartDefs::LIMB_ENUM::kHead);
 			if (!dismembered) {
 				for (const auto& rp : rig_) {
-					if (auto* b = root->GetObjectByName(rp.ref); b && b->local.scale < 0.05f) {
+					if (auto* b = root->GetObjectByName(rp.ref); b && (b->local.scale < 0.05f || b->GetAppCulled())) {
 						dismembered = true;
 						break;
 					}
 				}
 			}
 			if (dismembered) {
-				skip_.push_back(a_actor->GetHandle());
-				g_skip = static_cast<int>(skip_.size());
-				logger::info("{:08X} '{}': dismembered corpse, left to Skyrim/DF", a_actor->GetFormID(), a_actor->GetName());
+				MarkSkipped(id);
+				logger::info("{:08X} '{}': dismembered corpse, left to Skyrim/DF", id, a_actor->GetName());
 				return;
 			}
 			if (a_actor->AsActorState()->GetLifeState() != RE::ACTOR_LIFE_STATE::kDying) {
-				skip_.push_back(a_actor->GetHandle());
-				g_skip = static_cast<int>(skip_.size());
-				logger::info("{:08X} '{}': a corpse already lying there, left to Skyrim", a_actor->GetFormID(), a_actor->GetName());
+				MarkSkipped(id);
+				logger::info("{:08X} '{}': a corpse already lying there, left to Skyrim", id, a_actor->GetName());
 				return;
 			}
-			logger::info("{:08X} '{}': died into Skyrim's ragdoll (knock state {}): taking over", a_actor->GetFormID(), a_actor->GetName(),
+			if (AtActiveCap()) {
+				MarkSkipped(id);
+				logger::info("{:08X} '{}': dead, active limit ({}) reached, left to Skyrim", id, a_actor->GetName(), maxActive_);
+				return;
+			}
+			logger::info("{:08X} '{}': died into Skyrim's ragdoll (knock state {}): taking over", id, a_actor->GetName(),
 				static_cast<int>(a_actor->AsActorState()->GetKnockState()));
-			if (!Activate(a_actor, true, true)) {
-				skip_.push_back(a_actor->GetHandle());
-				g_skip = static_cast<int>(skip_.size());
-				logger::info("{:08X}: dead, left to Skyrim: no Delirium body for this skeleton", a_actor->GetFormID());
+			std::unique_lock<std::recursive_mutex> al;
+			if (!Activate(a_actor, al, true, true)) {
+				MarkSkipped(id);
+				logger::info("{:08X}: dead, left to Skyrim: no Delirium body for this skeleton", id);
 			}
 			return;
 		}
@@ -500,9 +635,8 @@ namespace delirium
 		}
 		auto skip = [&](std::string_view a_why) {
 			// until it leaves the ragdoll state (getting up, or let go of by us)
-			skip_.push_back(a_actor->GetHandle());
-			g_skip = static_cast<int>(skip_.size());
-			logger::info("{:08X} '{}': Skyrim ragdoll (knock state {}), left to Skyrim: {}", a_actor->GetFormID(), a_actor->GetName(), static_cast<int>(ks), a_why);
+			MarkSkipped(id);
+			logger::info("{:08X} '{}': Skyrim ragdoll (knock state {}), left to Skyrim: {}", id, a_actor->GetName(), static_cast<int>(ks), a_why);
 		};
 		if (ks == K::kQueued || ks == K::kGetUp) {
 			return skip("already getting up");
@@ -529,30 +663,32 @@ namespace delirium
 				}
 			}
 			mean = mass > 0.0f ? mean / mass : 0.0f;
-			logger::info("{:08X}: Skyrim ragdoll, knock state {}: bodies {:.2f} m/s mass-weighted, fastest {:.2f} m/s", a_actor->GetFormID(), static_cast<int>(ks),
+			logger::info("{:08X}: Skyrim ragdoll, knock state {}: bodies {:.2f} m/s mass-weighted, fastest {:.2f} m/s", id, static_cast<int>(ks),
 				mean, fastest);
 			if (ks == K::kExplodeLeadIn || ks == K::kOutLeadIn) {
 				return;  // looked at again next frame
 			}
 		}
-		logger::info("{:08X} '{}': into Skyrim's ragdoll (knock state {}): taking over", a_actor->GetFormID(), a_actor->GetName(), static_cast<int>(ks));
-		if (!Activate(a_actor, true)) {
+		logger::info("{:08X} '{}': into Skyrim's ragdoll (knock state {}): taking over", id, a_actor->GetName(), static_cast<int>(ks));
+		std::unique_lock<std::recursive_mutex> al;
+		if (!Activate(a_actor, al, true)) {
 			return skip("no Delirium body for this skeleton");
 		}
 	}
 
 	void Engine::ForgetSkip(RE::Actor* a_actor)
 	{
-		std::scoped_lock l(lock_);
-		if (auto it = releasedAt_.find(a_actor->GetFormID()); it != releasedAt_.end()) {
-			logger::info("{:08X}: up from Skyrim's ragdoll {:.1f} s after we let go", a_actor->GetFormID(),
+		const auto id = a_actor->GetFormID();
+		if (!IsSkipped(id)) {
+			return;
+		}
+		std::scoped_lock sl(skipLock_);
+		if (auto it = releasedAt_.find(id); it != releasedAt_.end()) {
+			logger::info("{:08X}: up from Skyrim's ragdoll {:.1f} s after we let go", id,
 				std::chrono::duration<float>(std::chrono::steady_clock::now() - it->second).count());
 			releasedAt_.erase(it);
 		}
-		std::erase_if(skip_, [&](const RE::ActorHandle& h) {
-			auto a = h.get();
-			return !a || a.get() == a_actor;
-		});
+		skip_.erase(id);
 		g_skip = static_cast<int>(skip_.size());
 	}
 
@@ -728,6 +864,7 @@ namespace delirium
 		if (a.death) {
 			bool held = false;
 			if (auto self = a.actor.get()) {
+				std::scoped_lock hl(heldDiedLock_);
 				held = heldDied_.erase(self->GetFormID()) > 0;
 			}
 			StartDying(a, { cv[0], cv[1], 0.0f }, held);

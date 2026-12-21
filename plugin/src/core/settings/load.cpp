@@ -246,6 +246,7 @@ namespace delirium
 
 	void Engine::LoadReactions(const CSimpleIniA& ini)
 	{
+		std::unique_lock rl(rulesLock_);
 		rules_.clear();
 		for (const auto& [k, v] : BuiltInRows()) {
 			rules_[k] = ParseRule(v);

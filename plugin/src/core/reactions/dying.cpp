@@ -199,23 +199,26 @@ namespace delirium
 	void Engine::DyingOnFeet(RE::Actor* a_actor)
 	{
 		std::scoped_lock l(lock_);
-		const auto it = held_.find(a_actor->GetFormID());
+		const auto       it = held_.find(a_actor->GetFormID());
 		if (it == held_.end() || a_actor->IsDead()) {
 			return;
 		}
-		Active* act = nullptr;
-		for (auto& p : active_) {
-			if (p->actor.get().get() == a_actor) {
-				act = p.get();
+		std::unique_lock<std::recursive_mutex> al;
+		auto                                   act = FindActive(a_actor);
+		if (act) {
+			al = std::unique_lock(act->mtx);
+			if (act->released) {
+				al.unlock();
+				act.reset();
 			}
 		}
 		if (!act) {
-			if (!Activate(a_actor, false, false, true)) {
+			act = Activate(a_actor, al, false, false, true);
+			if (!act) {
 				logger::info("{:08X}: dying on her feet: Delirium can't take her, dies now", a_actor->GetFormID());
 				it->second.at -= std::chrono::seconds(60);
 				return;
 			}
-			act = active_.back().get();
 		}
 		// her hit's own reaction already plays it (React, wounded at the dying health), or she is down already
 		if (act->heldDeath || act->knockQueued || act->death) {
@@ -240,11 +243,14 @@ namespace delirium
 		const auto id = a_actor->GetFormID();
 		bool       pin = true;
 		{
-			std::scoped_lock l(lock_);
-			Active* act = nullptr;
-			for (auto& p : active_) {
-				if (p->actor.get().get() == a_actor) {
-					act = p.get();
+			std::scoped_lock                       l(lock_);
+			std::unique_lock<std::recursive_mutex> al;
+			auto                                   act = FindActive(a_actor);
+			if (act) {
+				al = std::unique_lock(act->mtx);
+				if (act->released) {
+					al.unlock();
+					act.reset();
 				}
 			}
 			if (act) {
@@ -260,11 +266,11 @@ namespace delirium
 					logger::info("{:08X}: killing blow in a ragdoll, killmove or decapitated: dies at once", id);
 					return false;
 				}
-				if (!Activate(a_actor, false, false, true)) {
+				act = Activate(a_actor, al, false, false, true);
+				if (!act) {
 					logger::info("{:08X}: killing blow: Delirium can't take her, Skyrim's own death", id);
 					return false;
 				}
-				act = active_.back().get();
 				act->severed |= ScanSevered(*act, a_actor);
 				if (act->severed != 0) {
 					pin = false;
@@ -282,10 +288,10 @@ namespace delirium
 		Kill(a_actor, a_attacker, a_damage, a_sendEvent, true);  // instant ragdoll: no canned death animation
 		if (!a_actor->IsDead()) {
 			logger::info("{:08X}: still alive after the kill? (essential, a script)", id);
-			std::scoped_lock l(lock_);
-			for (auto& p : active_) {
-				if (p->actor.get().get() == a_actor) {
-					Unpin(*p, "not dead");
+			if (auto act = FindActive(a_actor)) {
+				std::scoped_lock al(act->mtx);
+				if (!act->released) {
+					Unpin(*act, "not dead");
 				}
 			}
 			return true;
@@ -304,23 +310,23 @@ namespace delirium
 
 	void Engine::StumbleShot(RE::Actor* a_actor, RE::Actor* a_killer)
 	{
-		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			if (p->actor.get().get() == a_actor && p->pinned && !p->heldDeath) {
-				p->severed = ScanSevered(*p, a_actor);
-				if (p->severed & kFatalSeverMask) {
-					p->death = true;
-					p->collapseAt = -1.0f;
-					Unpin(*p, "dismembered");
-					Unshow(*p);
-					p->writhe = false;
-					p->writhing = false;
-					p->relaxed = true;
-					GoLimp(p->agent, p->world);
+		if (auto act = FindActive(a_actor)) {
+			std::scoped_lock al(act->mtx);
+			if (!act->released && act->pinned && !act->heldDeath) {
+				act->severed = ScanSevered(*act, a_actor);
+				if (act->severed & kFatalSeverMask) {
+					act->death = true;
+					act->collapseAt = -1.0f;
+					Unpin(*act, "dismembered");
+					Unshow(*act);
+					act->writhe = false;
+					act->writhing = false;
+					act->relaxed = true;
+					GoLimp(act->agent, act->world);
 					return;
 				}
-				p->heldDeath = true;
-				StartShot(*p, a_actor, a_killer);
+				act->heldDeath = true;
+				StartShot(*act, a_actor, a_killer);
 			}
 		}
 	}
@@ -409,9 +415,9 @@ namespace delirium
 		               kUpperParts[std::uniform_int_distribution<int>(0, 5)(g_rng)];
 		float hp[3]{}, hq[4]{};
 		dl.nm_agent_get_part_transform(a.agent, part, hp, hq);
-		std::string key;
-		const Rule* row = FindRule({ "stand.lethal" }, key);
-		const bool  collapse = !row || row->Has("collapse");
+		std::string               key;
+		const std::optional<Rule> row = FindRuleCopy({ "stand.lethal" }, key);
+		const bool                collapse = !row || row->Has("collapse");
 		if (dl.nm_agent_task_shot(a.agent, a.world, nullptr, part, hp, d, row ? row->Value("shot", kHeldHealth) : kHeldHealth) < 0) {
 			logger::error("  shot task: {}", LastError());
 		} else {
@@ -450,23 +456,26 @@ namespace delirium
 		Held h;
 		{
 			std::scoped_lock l(lock_);
-			const auto it = held_.find(a_actor->GetFormID());
+			const auto       it = held_.find(a_actor->GetFormID());
 			if (it == held_.end()) {
 				return;
 			}
 			const float t = std::chrono::duration<float>(std::chrono::steady_clock::now() - it->second.at).count();
-			Active*     act = nullptr;
-			for (auto& p : active_) {
-				if (p->actor.get().get() == a_actor) {
-					act = p.get();
+			bool        haveAct = false;
+			bool        down = false;
+			bool        reacting = false;
+			if (auto act = FindActive(a_actor)) {
+				std::scoped_lock al(act->mtx);
+				if (!act->released) {
+					haveAct = true;
+					down = act->knockQueued;
+					reacting = down && (act->writheAt >= 0.0f || act->writheUntil > act->age);  // writhing, convulsing, burning on the ground
 				}
 			}
-			const bool  down = act && act->knockQueued;
-			const bool  reacting = down && (act->writheAt >= 0.0f || act->writheUntil > act->age);  // writhing, convulsing, burning on the ground
-			const char* why = t >= dyingTime_ ? "her time is up" :
+			const char* why = t >= dyingTime_                ? "her time is up" :
 			                  down && !reacting && t >= 1.5f ? "she is down" :
-			                  !act && t >= 0.5f      ? "Delirium let her go" :
-			                                           nullptr;
+			                  !haveAct && t >= 0.5f          ? "Delirium let her go" :
+			                                                   nullptr;
 			if (!why) {
 				return;
 			}
@@ -502,7 +511,7 @@ namespace delirium
 		}
 		auto att = a_held.attacker.get();
 		{
-			std::scoped_lock l(lock_);
+			std::scoped_lock hl(heldDiedLock_);
 			heldDied_.insert(t->GetFormID());
 		}
 		const float s = std::chrono::duration<float>(std::chrono::steady_clock::now() - a_held.at).count();
@@ -544,12 +553,15 @@ namespace delirium
 		std::string key = "([Deaths])";
 		Rule        rule;
 		bool        found = false;
-		for (const auto& k : keys) {
-			if (auto it = rules_.find(k); it != rules_.end()) {
-				rule = it->second;
-				key = k;
-				found = true;
-				break;
+		{
+			std::shared_lock rl(rulesLock_);
+			for (const auto& k : keys) {
+				if (auto it = rules_.find(k); it != rules_.end()) {
+					rule = it->second;
+					key = k;
+					found = true;
+					break;
+				}
 			}
 		}
 		if (!found) {

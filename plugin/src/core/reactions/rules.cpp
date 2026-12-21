@@ -91,6 +91,18 @@ namespace delirium
 		return nullptr;
 	}
 
+	std::optional<Engine::Rule> Engine::FindRuleCopy(std::initializer_list<std::string> a_keys, std::string& a_key) const
+	{
+		std::shared_lock rl(rulesLock_);
+		for (const auto& k : a_keys) {
+			if (auto it = rules_.find(k); it != rules_.end()) {
+				a_key = k;
+				return it->second;
+			}
+		}
+		return std::nullopt;
+	}
+
 	const char* Engine::TypeName(int a_type)
 	{
 		static constexpr const char* kNames[]{ "other", "melee", "arrow", "spell", "blast", "stagger", "knock", "shout", "bump" };
@@ -135,6 +147,7 @@ namespace delirium
 	{
 		const char* n = a_element == kFire ? "fire" : a_element == kShock ? "shock" : a_element == kFrost ? "frost" : nullptr;
 		if (n) {
+			std::shared_lock rl(rulesLock_);
 			if (auto it = rules_.find(n); it != rules_.end()) {
 				return it->second;
 			}

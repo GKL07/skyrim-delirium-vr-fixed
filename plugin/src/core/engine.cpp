@@ -240,8 +240,9 @@ namespace delirium
 			NoKillMoves();  // turned off again only by a new game start (a save keeps the KillMove global)
 		}
 		if (has("Ragdoll.fMuscleDamping") || has("Ragdoll.fPassiveDamping") || has("Ragdoll.fRestitution")) {
-			for (const auto& act : active_) {
-				if (act && act->agent) {
+			for (auto& act : SnapshotActive()) {
+				std::scoped_lock al(act->mtx);
+				if (!act->released && act->agent) {
 					dl.nm_agent_set_damping(act->agent, muscleDamp_);
 					dl.nm_agent_set_passive_damping(act->agent, passiveDamp_);
 					dl.nm_agent_set_restitution(act->agent, restitution_);
@@ -250,17 +251,86 @@ namespace delirium
 		}
 	}
 
+	std::shared_ptr<Engine::Active> Engine::FindActive(RE::Actor* a_actor) const
+	{
+		if (!a_actor || g_count.load(std::memory_order_relaxed) == 0) {
+			return nullptr;
+		}
+		std::shared_lock rl(activeMapLock_);
+		const auto       it = activeById_.find(a_actor->GetFormID());
+		if (it == activeById_.end()) {
+			return nullptr;
+		}
+		return it->second->actor.get().get() == a_actor ? it->second : nullptr;
+	}
+
+	std::vector<std::shared_ptr<Engine::Active>> Engine::SnapshotActive() const
+	{
+		std::vector<std::shared_ptr<Active>> out;
+		std::shared_lock                     rl(activeMapLock_);
+		out.reserve(activeById_.size());
+		for (const auto& [id, act] : activeById_) {
+			out.push_back(act);
+		}
+		return out;
+	}
+
+	bool Engine::IsSkipped(RE::FormID a_id) const
+	{
+		if (g_skip.load(std::memory_order_relaxed) == 0) {
+			return false;
+		}
+		std::scoped_lock sl(skipLock_);
+		return skip_.contains(a_id);
+	}
+
+	void Engine::MarkSkipped(RE::FormID a_id)
+	{
+		std::scoped_lock sl(skipLock_);
+		skip_.insert(a_id);
+		g_skip = static_cast<int>(skip_.size());
+	}
+
+	void Engine::UnmarkSkipped(RE::FormID a_id)
+	{
+		std::scoped_lock sl(skipLock_);
+		skip_.erase(a_id);
+		g_skip = static_cast<int>(skip_.size());
+	}
+
+	bool Engine::AtActiveCap() const { return maxActive_ > 0 && g_count.load(std::memory_order_relaxed) >= maxActive_; }
+
+	void Engine::ClearWorldCache()
+	{
+		std::scoped_lock wl(worldCacheLock_);
+		worldCache_.clear();
+	}
+
 	void Engine::ReleaseAll(const char* a_why)
 	{
 		KillHeld(a_why);
 		std::scoped_lock l(lock_);
-		heldDied_.clear();
-		trauma_.clear();
-		while (!active_.empty()) {
-			Release(active_.size() - 1, a_why);
+		{
+			std::scoped_lock hl(heldDiedLock_);
+			heldDied_.clear();
 		}
-		skip_.clear();
-		g_skip = 0;
+		{
+			std::scoped_lock tl(traumaLock_);
+			trauma_.clear();
+		}
+		for (auto& act : SnapshotActive()) {
+			std::scoped_lock al(act->mtx);
+			ReleaseActive(*act, a_why);
+		}
+		{
+			std::scoped_lock sl(skipLock_);
+			skip_.clear();
+			releasedAt_.clear();
+			g_skip = 0;
+		}
+		ClearWorldCache();
+		noFallBody_.clear();
+		channelTick_.clear();
 	}
 
 	void Engine::Shutdown()
@@ -272,9 +342,11 @@ namespace delirium
 		UnhookArrows();
 		KillHeld("core unloading");
 		std::scoped_lock l(lock_);
-		while (!active_.empty()) {
-			Release(active_.size() - 1, "core unloading");
+		for (auto& act : SnapshotActive()) {
+			std::scoped_lock al(act->mtx);
+			ReleaseActive(*act, "core unloading");
 		}
+		ClearWorldCache();
 		world::Leave();
 		UnhookUpdate3D();
 		UnhookPresent();
@@ -291,14 +363,13 @@ namespace delirium
 
 	bool Engine::KeepsDown(RE::Actor* a_actor)
 	{
-		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			if (p->actor.get().get() == a_actor) {
-				// fallen and not yet settled: Delirium owns the body, Skyrim must not start its get-up
-				return p->knockQueued;
-			}
+		auto act = FindActive(a_actor);
+		if (!act) {
+			return false;
 		}
-		return false;
+		std::scoped_lock al(act->mtx);
+		// fallen and not yet settled: Delirium owns the body, Skyrim must not start its get-up
+		return !act->released && act->knockQueued;
 	}
 
 }

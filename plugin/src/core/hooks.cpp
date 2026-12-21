@@ -606,7 +606,6 @@ namespace delirium
 		BlendActivateFn  g_origBlendActivate{};
 		std::uintptr_t*  g_clipActSlot{};
 		ClipActivateFn   g_origClipActivate{};
-		std::uintptr_t*  g_clipUpdSlot{};
 		ClipUpdateFn     g_origClipUpdate{};
 		std::uintptr_t*  g_clipDeactSlot{};
 		ClipDeactivateFn g_origClipDeactivate{};
@@ -631,6 +630,7 @@ namespace delirium
 			std::vector<Qs>                       startPose;
 		};
 
+		std::atomic<int>                                                                g_getUpCount{ 0 };
 		std::mutex                                                                      g_getUpLock;
 		std::unordered_map<const RE::hkbCharacter*, GetUpBlend>                         g_getUpBlends;
 		std::unordered_map<const RE::hkbCharacter*, std::vector<RE::hkbClipGenerator*>> g_getUpClips;
@@ -766,6 +766,7 @@ namespace delirium
 				b = GetUpBlend{};
 				b.started = now;
 				SnapshotRagdollPose(a_ctx.character, b);
+				g_getUpCount.store(static_cast<int>(g_getUpBlends.size()), std::memory_order_relaxed);
 			}
 			logger::info("{:08X}: get-up timer '{}' (knock {}): alarm {:.2f} -> {:.2f} s (Phase 1 bypassed)", actor->GetFormID(),
 				name ? name : "?", static_cast<int>(ks), origAlarm, a_self->alarmTimeSeconds);
@@ -773,7 +774,7 @@ namespace delirium
 
 		void PoweredModifyHook(HkbPoweredRagdollControlsModifier* a_self, const RE::hkbContext& a_ctx, RE::hkbGeneratorOutput& a_output)
 		{
-			if (!a_self || !a_ctx.character || !Engine::Get().GetUpBlendEnabled()) {
+			if (g_getUpCount.load(std::memory_order_relaxed) == 0 || !a_self || !a_ctx.character || !Engine::Get().GetUpBlendEnabled()) {
 				g_origPoweredModify(a_self, a_ctx, a_output);
 				return;
 			}
@@ -842,6 +843,7 @@ namespace delirium
 				b.inGetUp = true;
 				b.syncedFrame0 = false;
 				snapped = SnapshotRagdollPose(a_ctx.character, b) || b.hasSnap;
+				g_getUpCount.store(static_cast<int>(g_getUpBlends.size()), std::memory_order_relaxed);
 				if (const auto cit = g_getUpClips.find(a_ctx.character); cit != g_getUpClips.end()) {
 					clips = cit->second;
 				}
@@ -869,7 +871,7 @@ namespace delirium
 		void GetUpModifyHook(HkbGetUpModifier* a_self, const RE::hkbContext& a_ctx, RE::hkbGeneratorOutput& a_output)
 		{
 			g_origGetUpModify(a_self, a_ctx, a_output);
-			if (!a_self || !a_ctx.character || !a_output.tracks || !Engine::Get().GetUpBlendEnabled()) {
+			if (g_getUpCount.load(std::memory_order_relaxed) == 0 || !a_self || !a_ctx.character || !a_output.tracks || !Engine::Get().GetUpBlendEnabled()) {
 				return;
 			}
 			const float blendDur = std::clamp(Engine::Get().GetUpBlendTime(), 0.15f, 1.50f);
@@ -877,6 +879,7 @@ namespace delirium
 			if (t >= blendDur) {
 				std::scoped_lock l(g_getUpLock);
 				g_getUpBlends.erase(a_ctx.character);
+				g_getUpCount.store(static_cast<int>(g_getUpBlends.size()), std::memory_order_relaxed);
 				return;
 			}
 			const auto* tracks = a_output.tracks;
@@ -1054,11 +1057,6 @@ namespace delirium
 			}
 			g_origClipDeactivate(a_self, a_ctx);
 		}
-
-		void ClipUpdateHook(RE::hkbClipGenerator* a_self, const RE::hkbContext& a_ctx, float a_dt)
-		{
-			g_origClipUpdate(a_self, a_ctx, a_dt);
-		}
 	}
 
 	void HookGetUp()
@@ -1082,9 +1080,11 @@ namespace delirium
 		const auto vtPowered = REL::Relocation<std::uintptr_t>{ RE::VTABLE_hkbPoweredRagdollControlsModifier[0] }.address();
 		const auto vtGetUp = REL::Relocation<std::uintptr_t>{ RE::VTABLE_hkbGetUpModifier[0] }.address();
 
+		// Read hkbClipGenerator::Update directly without patching the vtable (called hundreds of times per frame)
+		g_origClipUpdate = reinterpret_cast<ClipUpdateFn>(*(reinterpret_cast<std::uintptr_t*>(vtClip) + 5));
+
 		hookSlot(g_blendSlot, g_origBlendActivate, vtBlend, 4, &BlendActivateHook, "hkbBlendingTransitionEffect::Activate");
 		hookSlot(g_clipActSlot, g_origClipActivate, vtClip, 4, &ClipActivateHook, "hkbClipGenerator::Activate");
-		hookSlot(g_clipUpdSlot, g_origClipUpdate, vtClip, 5, &ClipUpdateHook, "hkbClipGenerator::Update");
 		hookSlot(g_clipDeactSlot, g_origClipDeactivate, vtClip, 7, &ClipDeactivateHook, "hkbClipGenerator::Deactivate");
 		hookSlot(g_timerActSlot, g_origTimerActivate, vtTimer, 4, &TimerActivateHook, "hkbTimerModifier::Activate");
 		hookSlot(g_poweredSlot, g_origPoweredModify, vtPowered, 23, &PoweredModifyHook, "hkbPoweredRagdollControlsModifier::Modify");
@@ -1111,8 +1111,6 @@ namespace delirium
 			"hkbBlendingTransitionEffect::Activate");
 		restore(g_clipActSlot, reinterpret_cast<std::uintptr_t>(&ClipActivateHook), reinterpret_cast<std::uintptr_t>(g_origClipActivate),
 			"hkbClipGenerator::Activate");
-		restore(g_clipUpdSlot, reinterpret_cast<std::uintptr_t>(&ClipUpdateHook), reinterpret_cast<std::uintptr_t>(g_origClipUpdate),
-			"hkbClipGenerator::Update");
 		restore(g_clipDeactSlot, reinterpret_cast<std::uintptr_t>(&ClipDeactivateHook), reinterpret_cast<std::uintptr_t>(g_origClipDeactivate),
 			"hkbClipGenerator::Deactivate");
 		restore(g_timerActSlot, reinterpret_cast<std::uintptr_t>(&TimerActivateHook), reinterpret_cast<std::uintptr_t>(g_origTimerActivate),
@@ -1126,5 +1124,6 @@ namespace delirium
 		std::scoped_lock l(g_getUpLock);
 		g_getUpBlends.clear();
 		g_getUpClips.clear();
+		g_getUpCount.store(0, std::memory_order_relaxed);
 	}
 }

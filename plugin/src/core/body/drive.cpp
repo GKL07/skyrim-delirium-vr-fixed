@@ -39,30 +39,37 @@ namespace delirium
 			return;
 		}
 		int n = 0;
-		for (auto* ci : a.sky.driver->ragdoll->constraints) {
-			auto* d = ci ? ci->data : nullptr;
-			auto* f = d ? FrictionOf(d) : nullptr;
-			if (!f) {
-				continue;
-			}
-			auto it = eased_.find(d);
-			if (it == eased_.end()) {
-				if (f->maxFrictionTorque <= 0.0f) {
+		{
+			std::scoped_lock el(easedLock_);
+			for (auto* ci : a.sky.driver->ragdoll->constraints) {
+				auto* d = ci ? ci->data : nullptr;
+				auto* f = d ? FrictionOf(d) : nullptr;
+				if (!f) {
 					continue;
 				}
-				it = eased_.emplace(d, std::pair{ f->maxFrictionTorque, 0 }).first;
-				f->maxFrictionTorque = it->second.first * friction_;
+				auto it = eased_.find(d);
+				if (it == eased_.end()) {
+					if (f->maxFrictionTorque <= 0.0f) {
+						continue;
+					}
+					it = eased_.emplace(d, std::pair{ f->maxFrictionTorque, 0 }).first;
+					f->maxFrictionTorque = it->second.first * friction_;
+				}
+				++it->second.second;
+				d->AddReference();
+				a.sky.eased.push_back(d);
+				++n;
 			}
-			++it->second.second;
-			d->AddReference();
-			a.sky.eased.push_back(d);
-			++n;
 		}
 		logger::info("  joint friction x{:.2f} on {} joints while Delirium drives", friction_, n);
 	}
 
 	void Engine::RestoreJoints(Active& a)
 	{
+		if (a.sky.eased.empty()) {
+			return;
+		}
+		std::scoped_lock el(easedLock_);
 		for (auto* d : a.sky.eased) {
 			if (auto it = eased_.find(d); it != eased_.end() && --it->second.second <= 0) {
 				if (auto* f = FrictionOf(d)) {
@@ -568,8 +575,10 @@ namespace delirium
 		const RE::hkQsTransform* srcPose = useCharPose ? ch->poseLocal : posePtr;
 
 		const RE::NiTransform        wfmT = fromHkQs(*wfmPtr);
-		std::vector<RE::NiTransform> local(static_cast<std::size_t>(numPoses));
-		std::vector<RE::NiTransform> world(static_cast<std::size_t>(numPoses));
+		auto&                        local = a.vrLocalScratch;
+		auto&                        world = a.vrWorldScratch;
+		local.resize(static_cast<std::size_t>(numPoses));
+		world.resize(static_cast<std::size_t>(numPoses));
 		const auto&                  parents = animSkel->parentIndices;
 		for (int k = 0; k < numPoses; ++k) {
 			local[static_cast<std::size_t>(k)] = fromHkQs(srcPose[k]);
@@ -709,16 +718,20 @@ namespace delirium
 
 	void Engine::DriveRagdoll(RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, void* a_output, bool a_after)
 	{
+		auto act = FindActive(a_actor);
+		if (!act) {
+			return;
+		}
 		// Instant HIGGS grab yield: never fight HIGGS's grab constraint for even a single physics substep
 		if (vrmods::HiggsHolds(a_actor)) {
 			return;
 		}
-		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			auto& a = *p;
-			if (a.actor.get().get() != a_actor) {
-				continue;
-			}
+		std::scoped_lock al(act->mtx);
+		if (act->released) {
+			return;
+		}
+		{
+			auto& a = *act;
 			a.sky.driver = a_driver;
 			if (!a_after) {
 				++a.physSteps;

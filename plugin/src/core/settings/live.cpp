@@ -118,6 +118,7 @@ namespace delirium
 	void Engine::SetRow(const std::string& a_key, const std::string& a_text)
 	{
 		std::scoped_lock l(lock_);
+		std::unique_lock rl(rulesLock_);
 		rules_[a_key] = ParseRule(a_text);
 	}
 
@@ -137,6 +138,7 @@ namespace delirium
 	void Engine::ResetRow(const std::string& a_key)
 	{
 		std::scoped_lock l(lock_);
+		std::unique_lock rl(rulesLock_);
 		if (const char* text{}; IsBuiltInRow(a_key, &text)) {
 			rules_[a_key] = ParseRule(text);
 		} else {

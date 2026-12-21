@@ -41,27 +41,28 @@ namespace delirium
 		// the world it replaces, and in WriteBones that is Skyrim's fresh animated pose, never drawn: motion vectors would
 		// point from a pose that was never on screen (in a stagger, far from ours).
 		// Put back the world each node was drawn with last frame, then remember this frame's.
-		void KeepPrevious(RE::NiAVObject* a_root, std::unordered_map<RE::NiAVObject*, RE::NiTransform>& a_drawn)
+		void KeepPrevious(RE::NiAVObject* a_root, std::unordered_map<RE::NiAVObject*, RE::NiTransform>& a_drawn,
+			std::unordered_map<RE::NiAVObject*, RE::NiTransform>& a_next, std::vector<RE::NiAVObject*>& a_stack)
 		{
-			std::unordered_map<RE::NiAVObject*, RE::NiTransform> now;
-			now.reserve(a_drawn.size() + 16);
-			std::vector<RE::NiAVObject*> stack{ a_root };
-			while (!stack.empty()) {
-				auto* n = stack.back();
-				stack.pop_back();
+			a_next.clear();
+			a_stack.clear();
+			a_stack.push_back(a_root);
+			while (!a_stack.empty()) {
+				auto* n = a_stack.back();
+				a_stack.pop_back();
 				if (const auto it = a_drawn.find(n); it != a_drawn.end()) {
 					n->previousWorld = it->second;
 				}
-				now.emplace(n, n->world);
+				a_next.emplace(n, n->world);
 				if (auto* node = n->AsNode()) {
 					for (auto& c : node->GetChildren()) {
 						if (c) {
-							stack.push_back(c.get());
+							a_stack.push_back(c.get());
 						}
 					}
 				}
 			}
-			a_drawn = std::move(now);
+			a_drawn.swap(a_next);
 		}
 	}
 
@@ -81,131 +82,127 @@ namespace delirium
 
 	void Engine::AfterRootMove(RE::Actor* a_actor)
 	{
+		auto act = FindActive(a_actor);
+		if (!act) {
+			return;
+		}
 		if (vrmods::HiggsHolds(a_actor)) {
 			return;
 		}
-		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			auto& a = *p;
-			if (a.actor.get().get() != a_actor) {
-				continue;
+		std::scoped_lock al(act->mtx);
+		if (act->released) {
+			return;
+		}
+		auto& a = *act;
+		auto* top = a_actor->Get3D(false);
+		if (!top || !Same3D(a, a_actor)) {
+			return;  // a new 3D: our bones are the old one's (AfterAnimation lets her go)
+		}
+		if (!a.knockQueued) {
+			// Upright: when PLANCK drives the active ragdoll, ShownPose is off and Skyrim owns the root cleanly.
+			// Otherwise, shift ShownPose rigidly with the new root so skinned meshes stay locked to live bones,
+			// rigid weapons, hair, and FSMP robes.
+			if (!a.vrPlanckDriven && !a.vrExpectPlanck) {
+				const RE::NiTransform newTop = top->parent ? (top->parent->world * top->local) : top->local;
+				ShiftShown(a, newTop, false);
 			}
-			auto* top = a_actor->Get3D(false);
-			if (!top || !Same3D(a, a_actor)) {
-				return;  // a new 3D: our bones are the old one's (AfterAnimation lets her go)
-			}
-			if (!a.knockQueued) {
-				// Upright: when PLANCK drives the active ragdoll, ShownPose is off and Skyrim owns the root cleanly.
-				// Otherwise, shift ShownPose rigidly with the new root so skinned meshes stay locked to live bones,
-				// rigid weapons, hair, and FSMP robes.
-				if (!a.vrPlanckDriven && !a.vrExpectPlanck) {
-					const RE::NiTransform newTop = top->parent ? (top->parent->world * top->local) : top->local;
-					ShiftShown(a, newTop, false);
+			return;
+		}
+		struct TraceAfter
+		{
+			Engine* e;
+			Active& a;
+			RE::Actor* act;
+			~TraceAfter() { e->Trace(a, act, "root move"); }
+		} traceAfter{ this, a, a_actor };
+		ClearJointFixOffset(a.ref[0], a.com);  // again: it can run between the pose copy and here
+		std::array<RE::NiAVObject*, 16> chain{};
+		std::size_t                     chainN = 0;
+		for (auto* n = a.com->parent; n && n != top && chainN < chain.size(); n = n->parent) {
+			chain[chainN++] = n;
+		}
+		if (!TorqueMode(a) && a.ragdolled && a.haveCom) {
+			// lead-in: ours moved toward Skyrim's COM, straight from its body (bone = body * (mapR, mapT)^-1)
+			for (const auto& b : a.sky.bodies) {
+				if (b.node != a.com) {
+					continue;
 				}
-				return;
-			}
-			struct TraceAfter
-			{
-				Engine* e;
-				Active& a;
-				RE::Actor* act;
-				~TraceAfter() { e->Trace(a, act, "root move"); }
-			} traceAfter{ this, a, a_actor };
-			ClearJointFixOffset(a.ref[0], a.com);  // again: it can run between the pose copy and here
-			if (!TorqueMode(a) && a.ragdolled && a.haveCom) {
-				// lead-in: ours moved toward Skyrim's COM, straight from its body (bone = body * (mapR, mapT)^-1)
-				for (const auto& b : a.sky.bodies) {
-					if (b.node != a.com) {
-						continue;
+				const auto& ms = b.body->motion.motionState;
+				const auto* cl = reinterpret_cast<const float*>(&ms.sweptTransform.centerOfMassLocal);
+				const auto* cw = reinterpret_cast<const float*>(&ms.sweptTransform.centerOfMass1);
+				const auto* qc = reinterpret_cast<const float*>(&ms.sweptTransform.rotation1);
+				const Q     qb{ qc[0], qc[1], qc[2], qc[3] };
+				const V3    pb = Sub({ cw[0], cw[1], cw[2] }, Rot(qb, { cl[0], cl[1], cl[2] }));
+				const Q     nr = Mul(qb, Conj(b.mapR));
+				V3          np = Scl(Sub(pb, Rot(nr, Scl(b.mapT, a.scale))), 1.0f / kUnit);
+				const float s = LeadShare(a);
+				if (a.haveSkyCom) {
+					// Skyrim's own pose copy draws COM a steady ~4 cm up from its body (seen in game, cause unknown), and
+					// draws it so after the lead-in: the lead-in ends on its position, not the body's
+					const RE::NiTransform skyTop = top->parent ? (top->parent->world * top->local) : top->local;
+					RE::NiTransform       skyParent = skyTop;
+					for (std::size_t k = chainN; k-- > 0;) {
+						skyParent = skyParent * chain[k]->local;
 					}
-					const auto& ms = b.body->motion.motionState;
-					const auto* cl = reinterpret_cast<const float*>(&ms.sweptTransform.centerOfMassLocal);
-					const auto* cw = reinterpret_cast<const float*>(&ms.sweptTransform.centerOfMass1);
-					const auto* qc = reinterpret_cast<const float*>(&ms.sweptTransform.rotation1);
-					const Q     qb{ qc[0], qc[1], qc[2], qc[3] };
-					const V3    pb = Sub({ cw[0], cw[1], cw[2] }, Rot(qb, { cl[0], cl[1], cl[2] }));
-					const Q     nr = Mul(qb, Conj(b.mapR));
-					V3          np = Scl(Sub(pb, Rot(nr, Scl(b.mapT, a.scale))), 1.0f / kUnit);
-					const float s = LeadShare(a);
-					if (a.haveSkyCom) {
-						// Skyrim's own pose copy draws COM a steady ~4 cm up from its body (seen in game, cause unknown), and
-						// draws it so after the lead-in: the lead-in ends on its position, not the body's
-						const RE::NiTransform skyTop = top->parent ? (top->parent->world * top->local) : top->local;
-						RE::NiTransform       skyParent = skyTop;
-						std::vector<RE::NiAVObject*> up;
-						for (auto* n = a.com->parent; n && n != top; n = n->parent) {
-							up.push_back(n);
-						}
-						for (auto it = up.rbegin(); it != up.rend(); ++it) {
-							skyParent = skyParent * (*it)->local;
-						}
-						const RE::NiTransform sky = skyParent * a.skyComLocal;
-						const RE::NiPoint3    d = (sky.translate - RE::NiPoint3(np.x, np.y, np.z)) * kUnit;
-						const RE::NiPoint3    dl = skyTop.rotate.Transpose() * d;
+					const RE::NiTransform sky = skyParent * a.skyComLocal;
+					if (trace_) {
+						const RE::NiPoint3 d = (sky.translate - RE::NiPoint3(np.x, np.y, np.z)) * kUnit;
+						const RE::NiPoint3 dl = skyTop.rotate.Transpose() * d;
 						logger::info("    lag {:.3f} lead: Skyrim's COM vs body t1 {:.3f} m (top frame {:.3f} {:.3f} {:.3f}), top scale {:.3f}", a.age, d.Length(), dl.x, dl.y, dl.z,
 							skyTop.scale);
-						np = { sky.translate.x, sky.translate.y, sky.translate.z };
 						logger::info("    blend {:.3f} s {:.2f}: ours {:.1f} {:.1f} {:.1f} sky {:.1f} {:.1f} {:.1f} top {:.1f} {:.1f} {:.1f}", a.age, s, a.comWorld.translate.x,
 							a.comWorld.translate.y, a.comWorld.translate.z, sky.translate.x, sky.translate.y, sky.translate.z, skyTop.translate.x, skyTop.translate.y,
 							skyTop.translate.z);
 					}
-					if (std::isfinite(np.x + np.y + np.z + nr.w)) {
-						a.comWorld.rotate = ToMat(Slerp(nr, FromMat(a.comWorld.rotate), s));
-						a.comWorld.translate = RE::NiPoint3(np.x, np.y, np.z) + (a.comWorld.translate - RE::NiPoint3(np.x, np.y, np.z)) * s;
-					}
+					np = { sky.translate.x, sky.translate.y, sky.translate.z };
+				}
+				if (std::isfinite(np.x + np.y + np.z + nr.w)) {
+					a.comWorld.rotate = ToMat(Slerp(nr, FromMat(a.comWorld.rotate), s));
+					a.comWorld.translate = RE::NiPoint3(np.x, np.y, np.z) + (a.comWorld.translate - RE::NiPoint3(np.x, np.y, np.z)) * s;
 				}
 			}
-			if (TorqueMode(a)) {
-				// Skyrim's ragdoll poses the bones: compute COM's world read-only (never mutate live ->world in torque
-				// mode while ShownPose is off and render threads read live bone worlds)
-				const RE::NiTransform skyTop = top->parent ? (top->parent->world * top->local) : top->local;
-				RE::NiTransform       skyParent = skyTop;
-				std::vector<RE::NiAVObject*> up;
-				for (auto* n = a.com->parent; n && n != top; n = n->parent) {
-					up.push_back(n);
-				}
-				for (auto it = up.rbegin(); it != up.rend(); ++it) {
-					skyParent = skyParent * (*it)->local;
-				}
-				a.comWorld = skyParent * a.com->local;
+		}
+		if (TorqueMode(a)) {
+			// Skyrim's ragdoll poses the bones: compute COM's world read-only (never mutate live ->world in torque
+			// mode while ShownPose is off and render threads read live bone worlds)
+			const RE::NiTransform skyTop = top->parent ? (top->parent->world * top->local) : top->local;
+			RE::NiTransform       skyParent = skyTop;
+			for (std::size_t k = chainN; k-- > 0;) {
+				skyParent = skyParent * chain[k]->local;
 			}
-			// 1. the top node glides after Skyrim's instead of jumping (FSMP and SMP gear simulate relative to it)
-			const bool      writeWorld = !TorqueMode(a);
-			RE::NiTransform smoothTop = top->parent ? (top->parent->world * top->local) : top->local;
-			SmoothRoot(a, a_actor, writeWorld, &smoothTop);
-			if (!a.haveCom && !TorqueMode(a)) {
-				return;
-			}
-			// 2. the nodes between it and COM, computed from smoothTop (in torque mode, locals only)
-			std::vector<RE::NiAVObject*> chain;
-			for (auto* n = a.com->parent; n && n != top; n = n->parent) {
-				chain.push_back(n);
-			}
-			RE::NiTransform pw = smoothTop;
-			for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-				pw = pw * (*it)->local;
-				if (writeWorld) {
-					(*it)->world = pw;
-				}
-			}
-			// 3. COM keeps the world transform the last pose copy gave it, and with it every bone below
-			const auto  before = pw.rotate * (a.com->local.translate * pw.scale) + pw.translate;
-			const float off = (before - a.comWorld.translate).Length();
-			const auto  inv = pw.rotate.Transpose();
-			a.com->local.rotate = inv * a.comWorld.rotate;
-			a.com->local.translate = (inv * (a.comWorld.translate - pw.translate)) / pw.scale;
-			a.com->local.scale = a.comWorld.scale / pw.scale;
-			if (writeWorld) {
-				a.com->world = a.comWorld;
-				ShiftShown(a, smoothTop, true);
-			}
-			a.maxRootFix = std::max(a.maxRootFix, off);
-			if (off > 1.0f && a.rootFixLog < 10) {
-				++a.rootFixLog;
-				logger::info("    root moved after the pose: COM would have moved {:.1f} units, held (age {:.3f}, top node lags {:.2f})", off, a.age,
-					a.rootLag);
-			}
+			a.comWorld = skyParent * a.com->local;
+		}
+		// 1. the top node glides after Skyrim's instead of jumping (FSMP and SMP gear simulate relative to it)
+		const bool      writeWorld = !TorqueMode(a);
+		RE::NiTransform smoothTop = top->parent ? (top->parent->world * top->local) : top->local;
+		SmoothRoot(a, a_actor, writeWorld, &smoothTop);
+		if (!a.haveCom && !TorqueMode(a)) {
 			return;
+		}
+		// 2. the nodes between it and COM, computed from smoothTop (in torque mode, locals only)
+		RE::NiTransform pw = smoothTop;
+		for (std::size_t k = chainN; k-- > 0;) {
+			pw = pw * chain[k]->local;
+			if (writeWorld) {
+				chain[k]->world = pw;
+			}
+		}
+		// 3. COM keeps the world transform the last pose copy gave it, and with it every bone below
+		const auto  before = pw.rotate * (a.com->local.translate * pw.scale) + pw.translate;
+		const float off = (before - a.comWorld.translate).Length();
+		const auto  inv = pw.rotate.Transpose();
+		a.com->local.rotate = inv * a.comWorld.rotate;
+		a.com->local.translate = (inv * (a.comWorld.translate - pw.translate)) / pw.scale;
+		a.com->local.scale = a.comWorld.scale / pw.scale;
+		if (writeWorld) {
+			a.com->world = a.comWorld;
+			ShiftShown(a, smoothTop, true);
+		}
+		a.maxRootFix = std::max(a.maxRootFix, off);
+		if (off > 1.0f && a.rootFixLog < 10) {
+			++a.rootFixLog;
+			logger::info("    root moved after the pose: COM would have moved {:.1f} units, held (age {:.3f}, top node lags {:.2f})", off, a.age,
+				a.rootLag);
 		}
 	}
 
@@ -231,34 +228,34 @@ namespace delirium
 		if (vrFall_ && highFalls_ && ready_) {
 			WatchFall(a_actor);  // returns at once unless she is in the air (it skips NPCs Delirium has)
 		}
-		if (g_count.load(std::memory_order_relaxed) == 0) {
+		auto act = FindActive(a_actor);
+		if (!act) {
 			return;
 		}
-		std::scoped_lock l(lock_);
-		for (std::size_t i = 0; i < active_.size(); ++i) {
-			auto& a = *active_[i];
-			if (a.actor.get().get() != a_actor) {
-				continue;
-			}
+		std::scoped_lock al(act->mtx);
+		if (act->released) {
+			return;
+		}
+		{
+			auto& a = *act;
 			if (!a_actor->Get3D(false) || a_actor->IsDisabled()) {
-				Release(i, "actor gone");
+				ReleaseActive(a, "actor gone");
 				return;
 			}
 			if (!Same3D(a, a_actor)) {
-				Release(i, "her 3D was replaced (a script: outfit, disable / enable, a scene)");
+				ReleaseActive(a, "her 3D was replaced (a script: outfit, disable / enable, a scene)");
 				return;
 			}
 			if (vrmods::HiggsHolds(a_actor)) {
 				// the player's hand has her (HIGGS; PLANCK ragdolls her for it): the grab drives the body. Not skipped
 				// afterwards, so a body that is thrown is Delirium's again
-				const auto h = a.actor;
-				Release(i, "grabbed by HIGGS");
-				std::erase(skip_, h);
-				g_skip = static_cast<int>(skip_.size());
+				const auto id = a.formId;
+				ReleaseActive(a, "grabbed by HIGGS");
+				UnmarkSkipped(id);
 				return;
 			}
 			if (a.death && !a_actor->IsDead()) {
-				Release(i, "alive again");
+				ReleaseActive(a, "alive again");
 				return;
 			}
 			if (a_actor->IsDead() && !a.death) {
@@ -270,8 +267,12 @@ namespace delirium
 				a.blend = 1.0f;
 				a.blendingOut = false;
 				a.settled = 0.0f;
-				const bool held = a.heldDeath || a.pinned || heldDied_.contains(a_actor->GetFormID());
-				heldDied_.erase(a_actor->GetFormID());
+				bool heldFromMap = false;
+				{
+					std::scoped_lock hl(heldDiedLock_);
+					heldFromMap = heldDied_.erase(a_actor->GetFormID()) > 0;
+				}
+				const bool held = a.heldDeath || a.pinned || heldFromMap;
 				if (!held) {
 					dl.nm_msg_begin(a.agent, "stopAllBehaviours");
 					dl.nm_msg_send(a.agent, a.world);
@@ -286,7 +287,7 @@ namespace delirium
 			}
 			HandleDismemberment(a, a_actor);
 			if (a.severed != 0) {
-				Release(i, "dismembered (handed to Skyrim/DF)");
+				ReleaseActive(a, "dismembered (handed to Skyrim/DF)");
 				return;
 			}
 			const float dt = std::clamp(a_delta, 0.0f, 0.1f);
@@ -299,15 +300,15 @@ namespace delirium
 			// or stops driving while upright, release cleanly instead of falling back to visual-only Show().
 			if (a.vrExpectPlanck && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && !a_actor->IsInRagdollState()) {
 				if (a.vrPlanckLost) {
-					Release(i, "PLANCK active ragdoll left Havok world");
+					ReleaseActive(a, "PLANCK active ragdoll left Havok world");
 					return;
 				}
 				if (!a.vrPlanckDriven && a.age > 0.20f) {
-					Release(i, "PLANCK active ragdoll did not engage");
+					ReleaseActive(a, "PLANCK active ragdoll did not engage");
 					return;
 				}
 				if (a.vrPlanckDriven && (a.age - a.vrPlanckAge) > 0.20f) {
-					Release(i, "PLANCK active ragdoll stopped driving");
+					ReleaseActive(a, "PLANCK active ragdoll stopped driving");
 					return;
 				}
 			}
@@ -352,23 +353,19 @@ namespace delirium
 			}
 			if (collision_) {
 				// Skyrim's collision was gathered around one spot: thrown far (Fus Ro Dah) she would fly through walls
-				// and out of the map past its edge. Past 40% of the patch, gather a new one around her.
+				// and out of the map past its edge. Past 40% of the patch, acquire a cached/new shared patch around her.
 				float cp[3]{}, cv[3]{};
 				dl.nm_agent_get_com(a.agent, cp, cv);
 				const RE::NiPoint3 at = a.origin + RE::NiPoint3(cp[0], cp[1], cp[2]) / kUnit;
 				const float        dx = at.x - a.colCenter.x, dy = at.y - a.colCenter.y;
 				if (std::isfinite(at.x + at.y + at.z) &&
 					(dx * dx + dy * dy > 0.16f * colRadius_ * colRadius_ || std::abs(at.z - a.colCenter.z) > 0.4f * colHeight_)) {
-					if (auto* w = dl.nm_world_create()) {
-						dl.nm_world_destroy(a.world);
-						a.world = w;
-						AddWorld(a, a_actor, at, true);
-					}
+					AddWorld(a, a_actor, at, true);
 				}
 			}
 			if (a.maxSpeed > 150.0f) {
 				logger::warn("{:08X}: Delirium's body blew up (bodies steered at {:.0f} m/s): Skyrim's ragdoll takes over", a_actor->GetFormID(), a.maxSpeed);
-				Release(i, "physics blew up");
+				ReleaseActive(a, "physics blew up");
 				return;
 			}
 			const bool  fallen = dl.nm_agent_has_fallen(a.agent) != 0;
@@ -385,7 +382,7 @@ namespace delirium
 				// a body the simulation has lost (seen after a HIGGS drop: head 40 m up, limbs at 500 m/s): let go at once
 				if (std::abs(head[2]) > 15.0f) {
 					logger::warn("{:08X}: Delirium's body blew up (head {:.0f} m from her origin): Skyrim's ragdoll takes over", a_actor->GetFormID(), head[2]);
-					Release(i, "physics blew up");
+					ReleaseActive(a, "physics blew up");
 					return;
 				}
 				if (a.filled) {
@@ -464,11 +461,11 @@ namespace delirium
 				}
 				a.writheUntil = a.age + a.writheFor;
 				// the reaction table: down.element, down (by default from [Down] fFoetalChance)
-				std::string key = "(fFoetalChance)";
-				const Rule* found = FindRule({ std::string("down.") + ElementName(el), "down" }, key);
-				const Rule  rule = found ? *found :
-				                           ParseRule(fmt::format("foetal:{}, writhe:{}, roll:{}", foetalChance_, (1.0f - foetalChance_) * 0.6f,
-											   (1.0f - foetalChance_) * 0.4f));
+				std::string               key = "(fFoetalChance)";
+				const std::optional<Rule> found = FindRuleCopy({ std::string("down.") + ElementName(el), "down" }, key);
+				const Rule                rule = found ? *found :
+				                                         ParseRule(fmt::format("foetal:{}, writhe:{}, roll:{}", foetalChance_, (1.0f - foetalChance_) * 0.6f,
+				                                             (1.0f - foetalChance_) * 0.4f));
 				const int   mode = Choose(rule, { "writhe", "roll", "foetal", "still" });  // -1: writhe
 				const bool  foetal = mode == 2;
 				dl.nm_msg_begin(a.agent, "stopAllBehaviours");
@@ -841,23 +838,23 @@ namespace delirium
 			if (a.blendingOut) {
 				a.blend -= dt / kBlendOut;
 				if (a.blend <= 0.0f) {
-					Release(i, "recovered");
+					ReleaseActive(a, "recovered");
 					return;
 				}
 			}
 			// one body, Skyrim's ragdoll: once it lies still Skyrim takes over (corpse, or its own get-up)
 			if (autoRelease_ && a.settled > (a.death ? 1.0f : 0.20f)) {
-				Release(i, a.death ? "settled: the corpse is Skyrim's ragdoll already" : "settled: Skyrim's ragdoll gets up by itself");
+				ReleaseActive(a, a.death ? "settled: the corpse is Skyrim's ragdoll already" : "settled: Skyrim's ragdoll gets up by itself");
 				return;
 			}
 			// a corpse that never lies still (wedged, or under the ground) would be driven for good: Skyrim's ragdoll
 			// is already running underneath, so hand it over as it is
 			if (autoRelease_ && a.death && a.deadFor > kCorpseHold) {
-				Release(i, "corpse held for 30 s: Skyrim's ragdoll takes it");
+				ReleaseActive(a, "corpse held for 30 s: Skyrim's ragdoll takes it");
 				return;
 			}
 			if (autoRelease_ && a.keRising >= kRunawaySeconds) {
-				Release(i, "energy kept growing while down: Skyrim's ragdoll takes over");
+				ReleaseActive(a, "energy kept growing while down: Skyrim's ragdoll takes over");
 				return;
 			}
 			// the frame Skyrim switches to its ragdoll has no pose copy at all (and we only learn that a frame later):
@@ -880,13 +877,13 @@ namespace delirium
 			// knocked down in Delirium but Skyrim's ragdoll never came, or is over (a save loaded, a get-up we missed): let go
 			a.noRagdoll = a.knockQueued && !a_actor->IsInRagdollState() ? a.noRagdoll + dt : 0.0f;
 			if (a.noRagdoll > 3.0f) {
-				Release(i, "not in Skyrim's ragdoll state for 3 s");
+				ReleaseActive(a, "not in Skyrim's ragdoll state for 3 s");
 				return;
 			}
 			if (a.ragdolled) {
 				const auto ks = a_actor->AsActorState()->GetKnockState();
 				if (ks == RE::KNOCK_STATE_ENUM::kQueued || ks == RE::KNOCK_STATE_ENUM::kGetUp) {
-					Release(i, "Skyrim started its get-up");
+					ReleaseActive(a, "Skyrim started its get-up");
 				}
 			}
 			return;
@@ -895,30 +892,32 @@ namespace delirium
 
 	void Engine::AfterPose(RE::Actor* a_actor, bool a_postPhysics)
 	{
-		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			if (p->actor.get().get() == a_actor) {
-				++p->copies;
-			}
+		auto act = FindActive(a_actor);
+		if (!act) {
+			return;
 		}
-		AfterPoseImpl(a_actor, a_postPhysics);
+		std::scoped_lock al(act->mtx);
+		if (act->released) {
+			return;
+		}
+		auto& a = *act;
+		++a.copies;
+		AfterPoseImpl(a, a_actor, a_postPhysics);
 		// the skeleton's top node as it gets drawn: SmoothRoot turns it from here on the next pose copy
-		for (auto& p : active_) {
-			if (auto* top = a_actor->Get3D(false); top && p->actor.get().get() == a_actor && Same3D(*p, a_actor)) {
-				if (!p->haveDrawnRoot || !p->knockQueued) {
-					// upright the top node is Skyrim's; ragdolled SmoothRoot keeps this up to date
-					p->drawnRootQ = FromMat(top->world.rotate);
-					p->drawnRootT = top->world.translate;
-					p->drawnAge = p->age;
-					p->haveDrawnRoot = true;
-				}
-				// COM as this pose copy left it (ours or Skyrim's ragdoll pose): AfterRootMove holds it there
-				p->comWorld = p->com->world;
-				p->haveCom = p->knockQueued && !TorqueMode(*p);
-				if (p->haveCom && p->ragdolled && p->traceN < 100) {
-					logger::info("    copy {:.3f} {}: COM {:.1f} {:.1f} {:.1f}, top {:.1f} {:.1f} {:.1f}", p->age, a_postPhysics ? "post" : "pre ", p->comWorld.translate.x,
-						p->comWorld.translate.y, p->comWorld.translate.z, top->world.translate.x, top->world.translate.y, top->world.translate.z);
-				}
+		if (auto* top = a_actor->Get3D(false); top && Same3D(a, a_actor)) {
+			if (!a.haveDrawnRoot || !a.knockQueued) {
+				// upright the top node is Skyrim's; ragdolled SmoothRoot keeps this up to date
+				a.drawnRootQ = FromMat(top->world.rotate);
+				a.drawnRootT = top->world.translate;
+				a.drawnAge = a.age;
+				a.haveDrawnRoot = true;
+			}
+			// COM as this pose copy left it (ours or Skyrim's ragdoll pose): AfterRootMove holds it there
+			a.comWorld = a.com->world;
+			a.haveCom = a.knockQueued && !TorqueMode(a);
+			if (a.haveCom && a.ragdolled && a.traceN < 100) {
+				logger::info("    copy {:.3f} {}: COM {:.1f} {:.1f} {:.1f}, top {:.1f} {:.1f} {:.1f}", a.age, a_postPhysics ? "post" : "pre ", a.comWorld.translate.x,
+					a.comWorld.translate.y, a.comWorld.translate.z, top->world.translate.x, top->world.translate.y, top->world.translate.z);
 			}
 		}
 	}
@@ -929,18 +928,20 @@ namespace delirium
 	void Engine::RefreshBones(Active& a)
 	{
 		auto* top = a.com->parent;
-		std::vector<RE::NiAVObject*> order;
+		auto& order = a.nodeStack;
+		order.clear();
 		auto add = [&](RE::NiAVObject* n) {
-			std::vector<RE::NiAVObject*> chain;
-			for (; n && n != top; n = n->parent) {
-				chain.push_back(n);
+			std::array<RE::NiAVObject*, 24> chain{};
+			std::size_t                     cn = 0;
+			for (; n && n != top && cn < chain.size(); n = n->parent) {
+				chain[cn++] = n;
 			}
 			if (n != top) {
 				return;  // not below NPC COM's parent
 			}
-			for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-				if (std::find(order.begin(), order.end(), *it) == order.end()) {
-					order.push_back(*it);  // parents always come before their children
+			for (std::size_t k = cn; k-- > 0;) {
+				if (std::find(order.begin(), order.end(), chain[k]) == order.end()) {
+					order.push_back(chain[k]);  // parents always come before their children
 				}
 			}
 		};
@@ -961,14 +962,13 @@ namespace delirium
 		}
 	}
 
-	void Engine::AfterPoseImpl(RE::Actor* a_actor, bool a_postPhysics)
+	void Engine::AfterPoseImpl(Active& a, RE::Actor* a_actor, bool a_postPhysics)
 	{
+		if (!a_actor->Get3D(false) || !Same3D(a, a_actor)) {
+			return;
+		}
 		const bool higgsHeld = vrmods::HiggsHolds(a_actor);
-		for (auto& p : active_) {
-			auto& a = *p;
-			if (a.actor.get().get() != a_actor || !a_actor->Get3D(false) || !Same3D(a, a_actor)) {
-				continue;
-			}
+		{
 			++a.poses;
 			if (higgsHeld) {
 				Unshow(a);
@@ -1082,7 +1082,7 @@ namespace delirium
 			a.limbBlend = a.ragdolled ? LeadShare(a) : 1.0f;
 			WriteBones(a);
 			a.limbBlend = 1.0f;
-			KeepPrevious(a_actor->Get3D(false), a.drawnWorld);
+			KeepPrevious(a_actor->Get3D(false), a.drawnWorld, a.drawnNext, a.nodeStack);
 			writingGuard.Done();
 			if (show_) {
 				Show(a, a_actor->Get3D(false));  // her meshes draw this finished pose (body/show.cpp)
@@ -1328,17 +1328,23 @@ namespace delirium
 			return;
 		}
 		const auto now = std::chrono::steady_clock::now();
-		if (trauma_.size() > 128) {
-			std::erase_if(trauma_, [&](const auto& kv) { return now - kv.second.lastUpdate > std::chrono::seconds(90); });
+		float      prev = 0.0f;
+		float      cur = 0.0f;
+		{
+			std::scoped_lock tl(traumaLock_);
+			if (trauma_.size() > 128) {
+				std::erase_if(trauma_, [&](const auto& kv) { return now - kv.second.lastUpdate > std::chrono::seconds(90); });
+			}
+			auto& tr = trauma_[a_actor->GetFormID()];
+			prev = tr.zone[static_cast<std::size_t>(z)];
+			cur = std::clamp(prev + add, 0.0f, fatigueMaxWeakness_);
+			tr.zone[static_cast<std::size_t>(z)] = cur;
+			tr.lastUpdate = now;
 		}
-		auto&       tr = trauma_[a_actor->GetFormID()];
-		const float prev = tr.zone[static_cast<std::size_t>(z)];
-		tr.zone[static_cast<std::size_t>(z)] = std::clamp(prev + add, 0.0f, fatigueMaxWeakness_);
-		tr.lastUpdate = now;
 		static constexpr const char* kZoneNames[5]{ "left leg", "right leg", "left arm", "right arm", "torso/neck" };
-		if (prev < 0.35f && tr.zone[static_cast<std::size_t>(z)] >= 0.35f) {
+		if (prev < 0.35f && cur >= 0.35f) {
 			logger::info("{:08X}: limb trauma: {} weakened to {:.0f}% strength", a_actor->GetFormID(), kZoneNames[z],
-				(1.0f - tr.zone[static_cast<std::size_t>(z)]) * 100.0f);
+				(1.0f - cur) * 100.0f);
 		}
 	}
 
@@ -1392,26 +1398,35 @@ namespace delirium
 		std::array<float, 20> js;
 		js.fill(1.0f);
 		if (fatigueEnable_) {
-			if (auto it = trauma_.find(a_actor->GetFormID()); it != trauma_.end()) {
-				auto& tr = it->second;
-				tr.lastUpdate = std::chrono::steady_clock::now();
-				if (!a.death && !a.heldDeath && fatigueDecayRate_ > 0.0f) {
-					const float decay = fatigueDecayRate_ * a_dt * (hpPct > 0.98f ? 4.0f : 1.0f);
-					for (float& z : tr.zone) {
-						z = std::max(0.0f, z - decay);
+			std::array<float, 5> zones{};
+			bool                 haveTrauma = false;
+			{
+				std::scoped_lock tl(traumaLock_);
+				if (auto it = trauma_.find(a_actor->GetFormID()); it != trauma_.end()) {
+					auto& tr = it->second;
+					tr.lastUpdate = std::chrono::steady_clock::now();
+					if (!a.death && !a.heldDeath && fatigueDecayRate_ > 0.0f) {
+						const float decay = fatigueDecayRate_ * a_dt * (hpPct > 0.98f ? 4.0f : 1.0f);
+						for (float& z : tr.zone) {
+							z = std::max(0.0f, z - decay);
+						}
 					}
+					zones = tr.zone;
+					haveTrauma = true;
 				}
+			}
+			if (haveTrauma) {
 				auto applyZone = [&](std::size_t lo, std::size_t hi, float t) {
 					const float s = std::clamp(1.0f - t, 0.15f, 1.0f);
 					for (std::size_t j = lo; j <= hi; ++j) {
 						js[j] = s;
 					}
 				};
-				applyZone(0, 2, tr.zone[0]);    // Left leg
-				applyZone(3, 5, tr.zone[1]);    // Right leg
-				applyZone(12, 15, tr.zone[2]);  // Left arm
-				applyZone(16, 19, tr.zone[3]);  // Right arm
-				applyZone(6, 11, tr.zone[4]);   // Torso / neck
+				applyZone(0, 2, zones[0]);    // Left leg
+				applyZone(3, 5, zones[1]);    // Right leg
+				applyZone(12, 15, zones[2]);  // Left arm
+				applyZone(16, 19, zones[3]);  // Right arm
+				applyZone(6, 11, zones[4]);   // Torso / neck
 			}
 		}
 		if (a.env.dangling) {

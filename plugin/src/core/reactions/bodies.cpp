@@ -60,11 +60,12 @@ namespace delirium
 
 	bool Engine::Upright(RE::Actor* a_actor)
 	{
-		if (g_count.load(std::memory_order_relaxed) == 0) {
+		auto act = FindActive(a_actor);
+		if (!act) {
 			return false;
 		}
-		std::scoped_lock l(lock_);
-		return std::ranges::any_of(active_, [&](const auto& a) { return a->actor.get().get() == a_actor && !a->knockQueued && (!a->ragdolled || a->pinned); });
+		std::scoped_lock al(act->mtx);
+		return !act->released && !act->knockQueued && (!act->ragdolled || act->pinned);
 	}
 
 	bool Engine::Busy(const RE::NiPoint3& a_at, float a_within)
@@ -72,21 +73,25 @@ namespace delirium
 		if (g_count.load(std::memory_order_relaxed) == 0) {
 			return false;
 		}
-		std::scoped_lock l(lock_);
-		return std::ranges::any_of(active_, [&](const auto& a) {
+		std::shared_lock rl(activeMapLock_);
+		for (const auto& [id, a] : activeById_) {
 			const auto p = a->actor.get();
-			return p && p->GetPosition().GetDistance(a_at) <= a_within;
-		});
+			if (p && p->GetPosition().GetDistance(a_at) <= a_within) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void Engine::Others(RE::Actor* a_actor, bool a_upright)
 	{
-		if (g_count.load(std::memory_order_relaxed) == 0) {
+		auto act = FindActive(a_actor);
+		if (!act) {
 			return;
 		}
 		// 11 floats each (nm_agent_set_others): the ends, radius, velocity, and 1: gives way like a body (the overlap is
 		// shared; anyone on their feet), 0: solid (Skyrim's ragdoll carries it, a corpse). Skyrim's world first, outside
-		// lock_ (their graphs' locks)
+		// act->mtx (their graphs' locks)
 		std::vector<float> caps;
 		if (a_upright && bodies_) {
 			const auto put = [&](const world::Capsule& c, float a_body) {
@@ -115,50 +120,47 @@ namespace delirium
 				}
 			}
 		}
-		std::scoped_lock l(lock_);
-		for (auto& p : active_) {
-			auto& a = *p;
-			if (a.actor.get().get() != a_actor) {
-				continue;
-			}
-			if (a.knockQueued || (a.ragdolled && !a.pinned)) {
-				caps.clear();  // she went down since
-			}
-			// into her physics frame (metres from her origin), and none deeper than kMostOverlap inside her as she is now
-			std::array<float, 21 * 11> mine{};
-			const int                  parts = caps.empty() ? 0 : std::min(dl.nm_agent_get_capsules(a.agent, mine.data(), 21), 21);
-			for (std::size_t k = 0; k + 10 < caps.size(); k += 11) {
-				float* o = caps.data() + k;
-				for (int i = 0; i < 2; ++i) {
-					o[i * 3] -= a.origin.x * kUnit;
-					o[i * 3 + 1] -= a.origin.y * kUnit;
-					o[i * 3 + 2] -= a.origin.z * kUnit;
-				}
-				float deep = 0.0f;
-				for (int i = 0; i < parts; ++i) {
-					const float* m = mine.data() + i * 11;
-					deep = std::max(deep, m[6] + o[6] - SegDist(Pt(m), Pt(m + 3), Pt(o), Pt(o + 3)));
-				}
-				if (deep > kMostOverlap) {
-					o[6] = std::max(0.02f, o[6] - (deep - kMostOverlap));
-				}
-			}
-			const int n = static_cast<int>(caps.size() / 11);
-			if (n != a.others) {
-				logger::info("{:08X}: {} bodies of others near her in her physics (were {})", a_actor->GetFormID(), n, a.others);
-			}
-			if (n > 0 || a.others > 0) {
-				dl.nm_agent_set_others(a.agent, caps.data(), n);
-			}
-			a.others = n;
+		std::scoped_lock al(act->mtx);
+		if (act->released) {
 			return;
 		}
+		auto& a = *act;
+		if (a.knockQueued || (a.ragdolled && !a.pinned)) {
+			caps.clear();  // she went down since
+		}
+		// into her physics frame (metres from her origin), and none deeper than kMostOverlap inside her as she is now
+		std::array<float, 21 * 11> mine{};
+		const int                  parts = caps.empty() ? 0 : std::min(dl.nm_agent_get_capsules(a.agent, mine.data(), 21), 21);
+		for (std::size_t k = 0; k + 10 < caps.size(); k += 11) {
+			float* o = caps.data() + k;
+			for (int i = 0; i < 2; ++i) {
+				o[i * 3] -= a.origin.x * kUnit;
+				o[i * 3 + 1] -= a.origin.y * kUnit;
+				o[i * 3 + 2] -= a.origin.z * kUnit;
+			}
+			float deep = 0.0f;
+			for (int i = 0; i < parts; ++i) {
+				const float* m = mine.data() + i * 11;
+				deep = std::max(deep, m[6] + o[6] - SegDist(Pt(m), Pt(m + 3), Pt(o), Pt(o + 3)));
+			}
+			if (deep > kMostOverlap) {
+				o[6] = std::max(0.02f, o[6] - (deep - kMostOverlap));
+			}
+		}
+		const int n = static_cast<int>(caps.size() / 11);
+		if (n != a.others) {
+			logger::info("{:08X}: {} bodies of others near her in her physics (were {})", a_actor->GetFormID(), n, a.others);
+		}
+		if (n > 0 || a.others > 0) {
+			dl.nm_agent_set_others(a.agent, caps.data(), n);
+		}
+		a.others = n;
 	}
 
 	void Engine::Meet(RE::Actor* a_actor)
 	{
 		const bool upright = !a_actor->IsPlayerRef() && Upright(a_actor);
-		if (vrMeetOthers_) {
+		if (vrMeetOthers_ && g_count.load(std::memory_order_relaxed) != 0) {
 			Others(a_actor, upright);
 		}
 		if (!bodies_) {
@@ -211,7 +213,7 @@ namespace delirium
 				world::Untrack(a_actor);
 				return;
 			}
-			if (!world::Bodies(a_actor).at.empty()) {
+			if (world::HasBodiesInWorld(a_actor)) {
 				world::Track(a_actor);
 			} else {
 				world::Untrack(a_actor);

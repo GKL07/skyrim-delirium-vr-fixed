@@ -268,7 +268,11 @@ namespace delirium
 				"The body collides with Skyrim's world (floors, stairs, walls, terrain) instead of a flat floor"),
 			F("Collision", "fRadius", colRadius_, 600.0, kAny, Advanced, kNone, "Around the NPC", "How far around the NPC to take the world, game units (70 = 1 m)"),
 			F("Collision", "fHeight", colHeight_, 300.0, kAny, Advanced, kNone, "Above and below", "How far up and down, game units"),
-			I("Collision", "iMaxTriangles", colMaxTris_, 60000, Min(1000.0), Advanced, kNone, "Triangles at most", "The most world triangles taken (performance)"),
+			I("Collision", "iMaxTriangles", colMaxTris_, 20000, Min(1000.0), Advanced, kNone, "Triangles at most", "The most world triangles taken (performance)"),
+
+			// [Performance]
+			I("Performance", "iMaxActive", maxActive_, 6, Range(1.0, 32.0), Advanced, kNone, "Active NPCs at most",
+				"Most NPCs simulated by Delirium simultaneously (prevents VR frame drops in big brawls)"),
 
 			// [Deaths]
 			B("Deaths", "bNoKillMoves", noKillMoves_, true, Reactions, P | kRestart, "No killmoves",
