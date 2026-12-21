@@ -856,7 +856,7 @@ namespace delirium
 				if (dur <= 0.6f || clip->localTime >= 0.15f) {
 					continue;
 				}
-				const float skip = std::clamp(dur * 0.16f, 0.22f, 0.34f);
+				const float skip = std::clamp(dur * 0.10f, 0.14f, 0.22f);
 				const float speed = std::max(clip->playbackSpeed, 0.25f);
 				g_origClipUpdate(clip, a_ctx, skip / speed);
 				skipped = clip->localTime;
@@ -873,9 +873,8 @@ namespace delirium
 				return;
 			}
 			const float blendDur = std::clamp(Engine::Get().GetUpBlendTime(), 0.15f, 1.50f);
-			const float spineDur = blendDur * 1.15f;
 			const float t = a_self->timeSinceBegin;
-			if (t >= spineDur) {
+			if (t >= blendDur) {
 				std::scoped_lock l(g_getUpLock);
 				g_getUpBlends.erase(a_ctx.character);
 				return;
@@ -905,6 +904,7 @@ namespace delirium
 			auto*                actor = KnockedActor(a_ctx, ks, true);
 			Qs                   curWFM = LoadQs(*curWfmPtr);
 			const bool           isFrame0 = !b.syncedFrame0;
+			const bool           hasPlanck = vrmods::Planck() != nullptr;
 			if (isFrame0 && actor && wfmHdr.numData > 0 && wfmHdr.elementSizeBytes == sizeof(RE::hkQsTransform)) {
 				const float oldYaw = WrapHeading(actor->GetAngleZ());
 				float       alignedYaw = oldYaw;
@@ -934,26 +934,26 @@ namespace delirium
 						}
 					});
 				}
-				curWFM = UprightActorWFM(pos, alignedYaw);
-				StoreQs(*curWfmPtr, curWFM);
-				logger::info("{:08X}: get-up frame 0 align (knock {}): yaw {:.0f} -> {:.0f} deg ({:+.0f} deg), rawTilt {:.0f} deg, rawShift {:.1f} u",
-					actor->GetFormID(), static_cast<int>(ks), oldYaw * 57.29578f, alignedYaw * 57.29578f, dYaw * 57.29578f, rawTiltDeg, rawShift);
+				// On Skyrim VR with PLANCK, PLANCK NOPs GetUpStart_ZeroOutPitchRoll and smoothly fades worldFromModel
+				// from the lying tilt to upright across Frames 0..N. Overwriting Frame 0 WFM to upright causes a
+				// violent 90 -> 0 -> 90 deg whip on Frame 0 -> Frame 1. Keep Havok/PLANCK's continuous WFM on VR!
+				if (!hasPlanck) {
+					curWFM = UprightActorWFM(pos, alignedYaw);
+					StoreQs(*curWfmPtr, curWFM);
+				}
+				logger::info("{:08X}: get-up frame 0 align (knock {}, planck {}): yaw {:.0f} -> {:.0f} deg ({:+.0f} deg), rawTilt {:.0f} deg, rawShift {:.1f} u",
+					actor->GetFormID(), static_cast<int>(ks), hasPlanck, oldYaw * 57.29578f, alignedYaw * 57.29578f, dYaw * 57.29578f, rawTiltDeg, rawShift);
 			}
 			const V3    dw = Sub(curWFM.t, b.prevWFM.t);
 			const float wfmDist = std::sqrt(dw.x * dw.x + dw.y * dw.y + dw.z * dw.z);
 			const Qs    start0 = (wfmDist < 200.0f) ? MulQs(InvQs(curWFM), b.startRootWorld) : b.startPose[0];
 
-			const float uLimb = std::clamp(t / blendDur, 0.0f, 1.0f);
-			const float sLimb = uLimb * uLimb * uLimb * (uLimb * (uLimb * 6.0f - 15.0f) + 10.0f);
-			const float wLimb = 1.0f - sLimb;
-
-			const float uSpine = std::clamp(t / spineDur, 0.0f, 1.0f);
-			const float sSpine = uSpine * uSpine * uSpine * (uSpine * (uSpine * 6.0f - 15.0f) + 10.0f);
-			const float wSpine = 1.0f - sSpine;
+			const float u = std::clamp(t / blendDur, 0.0f, 1.0f);
+			const float s = u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);  // C2 quintic smootherstep (0 -> 1)
+			const float w = 1.0f - s;
 
 			const std::size_t n = std::min(numBones, b.startPose.size());
 			for (std::size_t i = 0; i < n; ++i) {
-				const float w = (i <= 11) ? wSpine : wLimb;
 				if (w <= 1e-4f) {
 					continue;
 				}

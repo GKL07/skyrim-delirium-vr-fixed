@@ -73,6 +73,10 @@ namespace delirium
 				logger::warn("{:08X}: no bone for {} ({})", a_actor->GetFormID(), rig_[i].name, rig_[i].ref);
 				return false;
 			}
+			if (act->ref[i]->local.scale < 0.05f || act->ref[i]->GetAppCulled()) {
+				logger::info("{:08X} '{}': already dismembered ({}), left to Skyrim/DF", a_actor->GetFormID(), a_actor->GetName(), rig_[i].name);
+				return false;
+			}
 		}
 		act->com = Node(root, "NPC COM [COM ]");
 		if (!act->com || !act->com->parent) {

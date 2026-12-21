@@ -285,7 +285,7 @@ namespace delirium
 				}
 			}
 			HandleDismemberment(a, a_actor);
-			if (a.death && a.severed != 0) {
+			if (a.severed != 0) {
 				Release(i, "dismembered (handed to Skyrim/DF)");
 				return;
 			}

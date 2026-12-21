@@ -552,7 +552,7 @@ namespace delirium
 		float         dangleHoldMax_{ 4.5f };       // [Environment] fDangleHoldMax: max seconds a dangling/trapped NPC struggles before unsticking
 		// [GetUp] seamless Havok-native ragdoll-to-getup blend & Frame-0 lying heading preservation
 		bool          getUpBlend_{ true };          // [GetUp] bEnable
-		float         getUpBlendTime_{ 0.55f };     // [GetUp] fBlendTime: C2-quintic blend duration from exact ragdoll pose into get-up animation
+		float         getUpBlendTime_{ 0.70f };     // [GetUp] fBlendTime: C2-quintic blend duration from exact ragdoll pose into get-up animation
 		struct LimbTrauma
 		{
 			std::array<float, 5>                  zone{};  // 0: L leg, 1: R leg, 2: L arm, 3: R arm, 4: torso/neck

@@ -142,8 +142,8 @@ namespace delirium
 			// [GetUp]
 			B("GetUp", "bEnable", getUpBlend_, true, Reactions, P, "Seamless ragdoll get-up",
 				"Replaces Skyrim's starfish freeze and heading snap with a Havok-native C2-quintic blend from the exact lying ragdoll pose"),
-			F("GetUp", "fBlendTime", getUpBlendTime_, 0.55, Range(0.15, 1.50), Timing, P, "Get-up blend duration",
-				"Seconds over which the lying ragdoll pose blends smoothly into the rising get-up animation (pelvis/spine extend 15% longer)"),
+			F("GetUp", "fBlendTime", getUpBlendTime_, 0.70, Range(0.15, 1.50), Timing, P, "Get-up blend duration",
+				"Seconds over which the lying ragdoll pose blends smoothly into the rising get-up animation"),
 
 			// [Creatures]
 			B("Creatures", "bDraugr", draugr_, true, Reactions, P, "Draugr", "Draugr react as people do (their body is fitted to their own bones). Off: Skyrim's own reactions"),

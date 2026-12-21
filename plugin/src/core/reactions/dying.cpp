@@ -80,7 +80,7 @@ namespace delirium
 		const float worldFloor = 0.05f * std::max(a.scale, 0.25f);
 		for (std::size_t i = 0; i < 21; ++i) {
 			const auto* n = a.ref[i];
-			if (n && (n->local.scale < 0.05f || n->world.scale < worldFloor)) {
+			if (n && (n->local.scale < 0.05f || n->world.scale < worldFloor || n->GetAppCulled())) {
 				mask |= (1u << i);
 			}
 		}
