@@ -1061,6 +1061,10 @@ namespace delirium
 
 	void HookGetUp()
 	{
+		if (vrmods::Planck()) {
+			logger::info("PLANCK active: using PLANCK's native VR ragdoll get-up blending (SE HookGetUp skipped)");
+			return;
+		}
 		g_bsGraphVt = REL::Relocation<std::uintptr_t>{ RE::VTABLE_BShkbAnimationGraph[0] }.address();
 		logger::info("BShkbAnimationGraph vtable {:X}", g_bsGraphVt);
 

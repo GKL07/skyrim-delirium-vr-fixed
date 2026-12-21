@@ -12,8 +12,8 @@ namespace delirium
 {
 	namespace
 	{
-		constexpr float kMaxSpin = 1.5f * 6.2831853f;  // RDR2-weight cap on muscle-driven spin (1.5 turns/s, eliminates twitchy whip)
-		constexpr float kMaxExtTurn = 1.8f;             // the behaviours' own torques: most a body turns from them in a step (rad/s)
+		constexpr float kMaxSpin = 2.2f * 6.2831853f;  // cap on muscle-driven spin (2.2 turns/s: natural swing without rubbery whip)
+		constexpr float kMaxExtTurn = 3.0f;             // the behaviours' own torques: most a body turns from them in a step (rad/s)
 	}
 
 	namespace
@@ -101,15 +101,19 @@ namespace delirium
 		if (!a.ragdolled || a.takeover) {
 			return a.ragdolled ? 0.0f : 1.0f;
 		}
+		if (a.pinned || a.airDeath) {
+			return 1.0f;
+		}
 		return std::clamp(1.0f - (a.age - a.ragdollAge) / 0.15f, 0.0f, 1.0f);
 	}
 
 	bool Engine::TorqueMode(const Active& a) const
 	{
-		// F7: Delirium leads the first 0.15 s (the push is Delirium's), then follows. Dead on her feet (pinned) it leads
-		// until she is down: Skyrim's ragdoll goes exactly where Delirium's stumble takes it. Any dismembered corpse
-		// skips lead-in immediately so Dismembering Framework's detached/scaled parts never run visual Show() or velocity steering.
-		return a.ragdolled && !a.pinned && (a.takeover || a.severed != 0 || a.age - a.ragdollAge >= 0.15f);
+		// F7: Delirium leads the first 0.15 s (the push is Delirium's), then follows. Dead on her feet (pinned) or dying
+		// mid-air from LEAD mode (airDeath && !takeover) it leads until she lands/is down: Skyrim's ragdoll keeps full
+		// Delirium momentum instead of freezing/dropping straight down. Any dismembered corpse skips lead-in immediately
+		// so Dismembering Framework's detached/scaled parts never run visual Show() or velocity steering.
+		return a.ragdolled && !a.pinned && !(a.airDeath && !a.takeover) && (a.takeover || a.severed != 0 || a.age - a.ragdollAge >= 0.15f);
 	}
 
 	// which of Skyrim's bodies each Delirium part's drive lands on: the body it gives its rotation to, else its position,
@@ -741,7 +745,7 @@ namespace delirium
 			// VR hands/weapons/HIGGS grabs, and 1:1 visual/hitbox sync). Check a_driver->ragdoll->rigidBodies directly
 			// instead of a.sky.InWorld() so this works on frame 0 before LinkSkyrim() populates a.sky.bodies.
 			bool ragdollInWorld = false;
-			if (!a.ragdolled && !a.knockQueued && !a.pinned && !a.death && !a_actor->IsInRagdollState() && vrmods::Planck() && a_driver->ragdoll) {
+			if (!a.ragdolled && !a.knockQueued && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState() && vrmods::Planck() && a_driver->ragdoll) {
 				for (auto* b : a_driver->ragdoll->rigidBodies) {
 					if (b && b->world) {
 						ragdollInWorld = true;
@@ -763,7 +767,7 @@ namespace delirium
 					return;
 				}
 			} else {
-				if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && !a_actor->IsInRagdollState()) {
+				if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState()) {
 					if (!a.vrLoggedPlanckFail) {
 						a.vrLoggedPlanckFail = true;
 						logger::warn("{:08X}: PLANCK active ragdoll left Havok world while upright at age {:.2f} s (inRagdoll {})",
@@ -848,7 +852,8 @@ namespace delirium
 		want.z = cur.z;
 		// Track walkable ramps and stairs vertically using the NPC's actual lowest Delirium foot (not pelvis height),
 		// so FollowActor follows slopes/stairs smoothly without ever latching onto chests, barrels, fences, or lamp posts.
-		{
+		// Skipped while airborne (a.flying > 0) so Skyrim's character controller falls freely under gravity in Z.
+		if (a.flying == 0) {
 			float fl[3]{}, fr[3]{}, fq[4]{};
 			dl.nm_agent_get_part_transform(a.agent, 3, fl, fq);
 			dl.nm_agent_get_part_transform(a.agent, 6, fr, fq);

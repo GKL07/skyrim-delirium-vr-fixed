@@ -112,9 +112,12 @@ namespace delirium
 		}
 		// Unpin on ANY dismemberment (including severed hands/arms) so visual-only Show() and DriveToTargets
 		// stop immediately and Dismembering Framework owns the stump meshes + bone-scale hiding cleanly.
-		if (cur != 0 && a.pinned) {
+		if (cur != 0 && (a.pinned || a.airDeath)) {
 			a.collapseAt = -1.0f;
-			Unpin(a, "dismembered");
+			a.airDeath = false;
+			if (a.pinned) {
+				Unpin(a, "dismembered");
+			}
 		}
 		if (fatal && (cur & kFatalSeverMask) != (prev & kFatalSeverMask)) {
 			a.collapseAt = -1.0f;

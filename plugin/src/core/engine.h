@@ -227,6 +227,7 @@ namespace delirium
 			bool                               death{};     // a corpse: dies in Delirium, then fades over to Skyrim's ragdoll
 			bool                               writhe{}, writhing{}, relaxed{};  // the dying plan: writhe first or not, gone limp
 			bool                               heldDeath{};  // dying on her feet: her death is held back (OnKill)
+			bool                               airDeath{};   // died mid-air: falling death plays until landing, then ground dying phases
 			bool                               pinned{};    // dead on her feet: Skyrim's ragdoll follows Delirium's pose exactly until she is down
 			std::uint32_t                      severed{};   // bit i = NM part i severed/decapitated (DF / NGD / vanilla)
 			float                              pinUntil{};  // age: pinned at most until then ([Deaths] fDyingTime)
@@ -557,14 +558,14 @@ namespace delirium
 		int           tracks_{ 0 };
 		bool          collision_{ true };
 		bool          takeOver_{ true };  // [Ragdoll] bTakeOver
-		float         gain_{ 0.85f };      // [Ragdoll] fTorqueGain
-		float         muscleDamp_{ 1.75f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)
-		float         passiveDamp_{ 10.0f };  // [Ragdoll] fPassiveDamping: viscous joint damping (1/s) even when muscles relax
+		float         gain_{ 0.95f };      // [Ragdoll] fTorqueGain
+		float         muscleDamp_{ 1.40f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)
+		float         passiveDamp_{ 5.5f };   // [Ragdoll] fPassiveDamping: viscous joint damping (1/s) even when muscles relax
 		float         restitution_{ 0.10f };  // [Ragdoll] fRestitution: contact bounce (lower = less rubbery floor/wall bounce)
 		float         limitScale_{ 1.0f };    // [Ragdoll] fLimitScale: global joint ROM multiplier (<1 tightens all joints)
-		float         damp_{ 0.28f };         // [Ragdoll] fJointDamping: Havok joint angular damping per 60 Hz step in TorqueMode
+		float         damp_{ 0.16f };         // [Ragdoll] fJointDamping: Havok joint angular damping per 60 Hz step in TorqueMode
 		bool          show_{ true };      // her meshes read the finished pose (body/show.cpp); `show off` for a before/after check
-		float         friction_{ 0.38f }; // [Ragdoll] fJointFriction: Skyrim's joint friction while Delirium drives (1 = untouched)
+		float         friction_{ 0.24f }; // [Ragdoll] fJointFriction: Skyrim's joint friction while Delirium drives (1 = untouched)
 		bool          matchMass_{ true }; // [Ragdoll] bMatchMass: Skyrim's bodies weigh what Delirium's parts do while it drives
 		bool          matchContact_{ true }; // [Ragdoll] bMatchContact: and grip and bounce as Delirium's parts do
 		// [Hybrid] animation-driven hybrid blending (per-joint activePose targets + physical pre-recovery)
@@ -674,7 +675,7 @@ namespace delirium
 		float         blastUp_{ 0.25f };        // [Explosions] fUp: the push's upward part (0 flat, 1 straight up)
 		float         flySpeed_{ 3.0f };        // [Explosions] fFlySpeed: m/s she is thrown at, at the centre for fDamageRef damage
 		bool          highFalls_{ true };       // [Falls] bHighFall: an NPC dropping off a ledge falls in Delirium
-		float         highFallDrop_{ 1.15f };   // [Falls] fHighFallDrop: from this many m of drop
+		float         highFallDrop_{ 1.5f };    // [Falls] fHighFallDrop: from this many m of drop
 		std::vector<RE::FormID> noFallBody_;    // NPCs a ledge fall couldn't take (no body for the skeleton)
 		float         highFallAt_{ 4.5f };      // [Explosions] fHighFallAt: from this m/s she is thrown far: Delirium's highFall
 		float         tumble_{ 10.0f };         // [Explosions] fTumble: N s at the head per m/s thrown: she tumbles
