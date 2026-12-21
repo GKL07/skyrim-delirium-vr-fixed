@@ -904,7 +904,7 @@ namespace delirium
 			auto*                actor = KnockedActor(a_ctx, ks, true);
 			Qs                   curWFM = LoadQs(*curWfmPtr);
 			const bool           isFrame0 = !b.syncedFrame0;
-			const bool           hasPlanck = vrmods::Planck() != nullptr;
+			const bool           hasPlanck = vrmods::Planck();
 			if (isFrame0 && actor && wfmHdr.numData > 0 && wfmHdr.elementSizeBytes == sizeof(RE::hkQsTransform)) {
 				const float oldYaw = WrapHeading(actor->GetAngleZ());
 				float       alignedYaw = oldYaw;
