@@ -87,20 +87,6 @@ namespace delirium
 				mask |= (1u << i);
 			}
 		}
-		// Also check DF stump/dismemberment marker nodes on the actor's 3D root (DF sometimes swaps biped armor
-		// slots and attaches DF_* gore/stump nodes without scaling the skeleton bone itself to 0).
-		if (mask == 0 && a_actor) {
-			if (auto* root = a_actor->Get3D(false)) {
-				if (auto* rn = root->AsNode()) {
-					for (const auto& ch : rn->GetChildren()) {
-						if (ch && ch->name.c_str() && (std::strstr(ch->name.c_str(), "DF_") != nullptr || std::strstr(ch->name.c_str(), "Dismember") != nullptr)) {
-							mask |= kHeadSeverMask;
-							break;
-						}
-					}
-				}
-			}
-		}
 		// propagate down the part hierarchy (kParent[i] < i for every i > 0)
 		for (std::size_t i = 1; i < 21; ++i) {
 			if (kParent[i] >= 0 && (mask & (1u << static_cast<std::size_t>(kParent[i])))) {
@@ -110,23 +96,18 @@ namespace delirium
 		return mask;
 	}
 
-	void Engine::ReleaseDismembered(RE::Actor* a_actor)
+	void Engine::MarkDismembered(RE::Actor* a_actor)
 	{
 		if (!a_actor) {
 			return;
 		}
+		// Called inside TESHitEvent (while Skyrim holds BSTEventSource's lock): NEVER acquire act->mtx or call
+		// ReleaseActive here (that risks an AB-BA deadlock with animation threads). Set the atomic flag and let
+		// AfterPoseImpl immediately skip WriteBones and AfterAnimation release cleanly on the next tick.
 		MarkSkipped(a_actor->GetFormID());
-		auto act = FindActive(a_actor);
-		if (!act) {
-			return;
+		if (auto act = FindActive(a_actor)) {
+			act->dfDismembered.store(true, std::memory_order_release);
 		}
-		std::scoped_lock al(act->mtx);
-		if (act->released) {
-			return;
-		}
-		act->severed |= kHeadSeverMask;
-		act->airDeath = false;
-		ReleaseActive(*act, "dismembered by DF (Blood Spray)");
 	}
 
 	void Engine::HandleDismemberment(Active& a, RE::Actor* a_actor)

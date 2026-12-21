@@ -251,7 +251,6 @@ namespace delirium
 			dl.nm_msg_begin(act->agent, a_takeover ? "catchFall" : "bodyBalance");
 			dl.nm_msg_set_bool(act->agent, "start", 1);
 			dl.nm_msg_send(act->agent, act->world);
-			ApplyLimbInjuries(*act, a_actor);
 		}
 		act->takeover = a_takeover;
 		act->death = a_death;

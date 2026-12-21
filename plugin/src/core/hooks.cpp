@@ -288,7 +288,7 @@ namespace delirium
 					// hides the severed limb via biped stump armor without scaling the bone to 0). Release immediately!
 					if (a_event->cause && srcName && std::strstr(srcName, "Blood Spray") != nullptr) {
 						if (auto* ca = a_event->cause->As<RE::Actor>()) {
-							Engine::Get().ReleaseDismembered(ca);
+							Engine::Get().MarkDismembered(ca);
 						}
 					} else {
 						logger::info("hit: target {:08X} cause {:08X} source {:08X} ('{}', type {}) projectile {:08X} flags {:X}", a_event->target->GetFormID(),

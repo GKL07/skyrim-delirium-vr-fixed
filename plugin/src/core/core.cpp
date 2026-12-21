@@ -21,13 +21,13 @@ namespace
 			auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "SkyrimDeliriumCore.log").string(), true);
 			auto log = std::make_shared<spdlog::logger>("core", std::move(sink));
 			log->set_level(spdlog::level::info);
-			log->flush_on(spdlog::level::warn);
+			log->flush_on(spdlog::level::info);
 			spdlog::set_default_logger(std::move(log));
 			spdlog::set_pattern("[%T.%e] [%=5t] [%L] %v");
 		}
 		delirium::g_tasks = a_tasks;
 		delirium::g_pluginDir = a_pluginDir;
-		logger::info("Delirium VR Port (SSE v2.1.1) — Port v1.2 Beta 11 (build {} {})", __DATE__, __TIME__);
+		logger::info("Delirium VR Port (SSE v2.1.1) — Port v1.2 Beta 12 (build {} {})", __DATE__, __TIME__);
 		Engine::Get().LoadSettings();
 		return !a_dataLoaded || Engine::Get().Init();
 	}

@@ -103,7 +103,7 @@ jobs:
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $zipName = "Delirium-VR-Fixed-MO2.zip"
           } else {
-            $zipName = "Delirium-VR-Fixed-Beta11-MO2.zip"
+            $zipName = "Delirium-VR-Fixed-Beta12-MO2.zip"
           }
           $zipPath = Join-Path $PWD "dist/out/$zipName"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
@@ -112,7 +112,7 @@ jobs:
       - name: Upload MO2 zip artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Delirium-VR-Fixed-Beta11-MO2
+          name: Delirium-VR-Fixed-Beta12-MO2
           path: dist/out/*.zip
           retention-days: 30
 
