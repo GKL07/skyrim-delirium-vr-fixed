@@ -213,6 +213,88 @@ namespace delirium
 		}
 	}
 
+	// Capture Delirium's exact per-part linear & angular velocities right before switching from LEAD to FOLLOW.
+	// In VR (~90 Hz Havok vs ~25 Hz actor animation updates), LeadIn's DriveToTargets reaches the static target on
+	// substep 1 and brakes Skyrim's 18 Havok bodies to ~0 m/s on substeps 2-3. Without this handoff, blasts and
+	// mid-air falls lose their momentum and drop straight down the instant TorqueMode takes over.
+	void Engine::CaptureHandoffVelocities(Active& a)
+	{
+		a.handoffVel = false;
+		if (!a.sky.linked || a.sky.bodies.empty() || !dl.nm_agent_get_part_velocity) {
+			return;
+		}
+		const std::size_t n = a.sky.bodies.size();
+		a.handoffLin.assign(n, V3{});
+		a.handoffAng.assign(n, V3{});
+
+		std::array<V3, 21> pPos{}, pVel{}, pAng{};
+		std::array<bool, 21> havePart{};
+		for (int i = 0; i < 21; ++i) {
+			float pp[3]{}, pq[4]{}, lv[3]{}, av[3]{};
+			if (dl.nm_agent_get_part_transform(a.agent, i, pp, pq) >= 0 &&
+				dl.nm_agent_get_part_velocity(a.agent, i, lv, av) >= 0 &&
+				std::isfinite(pp[0] + pp[1] + pp[2] + lv[0] + lv[1] + lv[2] + av[0] + av[1] + av[2])) {
+				pPos[static_cast<std::size_t>(i)] = { pp[0], pp[1], pp[2] };
+				pVel[static_cast<std::size_t>(i)] = { lv[0], lv[1], lv[2] };
+				pAng[static_cast<std::size_t>(i)] = { av[0], av[1], av[2] };
+				havePart[static_cast<std::size_t>(i)] = true;
+			}
+		}
+
+		float cp[3]{}, cv[3]{};
+		dl.nm_agent_get_com(a.agent, cp, cv);
+		const V3 comVel = std::isfinite(cv[0] + cv[1] + cv[2]) ? V3{ cv[0], cv[1], cv[2] } : V3{};
+		const V3 originM = Scl({ a.origin.x, a.origin.y, a.origin.z }, kUnit);
+		auto     len = [](const V3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+		auto     cross = [](const V3& x, const V3& y) { return V3{ x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x }; };
+
+		for (std::size_t k = 0; k < n; ++k) {
+			const auto& b = a.sky.bodies[k];
+			int         p = b.rotPart >= 0 ? b.rotPart : (b.posPart >= 0 ? b.posPart : b.follow);
+			if (p < 0 || p >= 21 || !havePart[static_cast<std::size_t>(p)]) {
+				p = havePart[0] ? 0 : -1;
+			}
+			V3 v = comVel;
+			V3 w{};
+			if (p >= 0) {
+				const auto idx = static_cast<std::size_t>(p);
+				v = pVel[idx];
+				w = pAng[idx];
+				if (b.body) {
+					const auto* cw = reinterpret_cast<const float*>(&b.body->motion.motionState.sweptTransform.centerOfMass1);
+					const V3    partWorld = Add(originM, pPos[idx]);
+					V3          r = Sub({ cw[0], cw[1], cw[2] }, partWorld);
+					const float rl = len(r);
+					if (std::isfinite(rl) && rl > 1e-4f) {
+						if (rl > 0.35f) {
+							r = Scl(r, 0.35f / rl);
+						}
+						v = Add(v, cross(w, r));
+					}
+				}
+			}
+			if (!std::isfinite(v.x + v.y + v.z)) {
+				v = comVel;
+			}
+			if (!std::isfinite(w.x + w.y + w.z)) {
+				w = {};
+			}
+			if (const float vl = len(v); vl > 20.0f) {
+				v = Scl(v, 20.0f / vl);
+			}
+			if (const float wl = len(w); wl > 18.0f) {
+				w = Scl(w, 18.0f / wl);
+			}
+			a.handoffLin[k] = v;
+			a.handoffAng[k] = w;
+		}
+		a.handoffVel = true;
+		const float comSp = len(comVel);
+		if (comSp >= 0.5f) {
+			logger::info("  velocity handoff into Skyrim ragdoll: COM {:.1f} m/s ({:.1f} {:.1f} {:.1f})", comSp, comVel.x, comVel.y, comVel.z);
+		}
+	}
+
 	// Delirium's muscles on Skyrim's bodies for one physics step. Its torques are sized for its own whole-body inertia, so
 	// on one light Skyrim body (a hand) they spin it up ten times too fast; what carries over is what they do to each
 	// joint: the change of the joint's relative spin. That change is split between the joint's two bodies by their own
@@ -220,16 +302,18 @@ namespace delirium
 	// Behaviour forces (lift) go on through the body's mass. Gravity, joints, ground and contacts stay Skyrim's.
 	void Engine::ApplyTorques(Active& a, float a_dt)
 	{
-		if (!a.haveDrv) {
+		const std::size_t n = a.sky.bodies.size();
+		const bool        applyHandoff = a.handoffVel && a.handoffLin.size() == n && a.handoffAng.size() == n;
+		a.handoffVel = false;
+		if (!a.haveDrv && !applyHandoff) {
 			return;
 		}
 		using M3 = std::array<float, 9>;
 		auto mul = [](const M3& m, const V3& v) {
 			return V3{ m[0] * v.x + m[1] * v.y + m[2] * v.z, m[3] * v.x + m[4] * v.y + m[5] * v.z, m[6] * v.x + m[7] * v.y + m[8] * v.z };
 		};
-		auto len = [](const V3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
-		const std::size_t n = a.sky.bodies.size();
-		std::vector<M3>   inv(n);
+		auto            len = [](const V3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+		std::vector<M3> inv(n);
 		for (std::size_t k = 0; k < n; ++k) {
 			// world inverse inertia: R diag(i) R^T (havok keeps it diagonal in the body's frame)
 			const auto& mo = a.sky.bodies[k].body->motion;
@@ -255,88 +339,90 @@ namespace delirium
 		const float     df = damp_ > 0.0f ? (1.0f - std::pow(1.0f - std::clamp(damp_, 0.0f, 0.99f), dtClamped * 60.0f)) : 0.0f;
 		const bool      limpCorpse = a.death && a.relaxed;
 		std::vector<V3> dw(n), dv(n);
-		for (int p = 1; p < 21; ++p) {
-			if (a.severed & (1u << p)) {
-				continue;
-			}
-			const int c = a.sky.partBody[p], pb = a.sky.partBody[kParent[p]];
-			const float* ac = a.acc.data() + p * 3;
-			if (c < 0 || pb < 0 || c == pb || !std::isfinite(ac[0] + ac[1] + ac[2])) {
-				continue;
-			}
-			// Once a corpse reaches full limp, drop active muscle drives (keep only gentle joint damping) so
-			// hands/arms stop micro-twitching at 10+ rad/s and let Havok settle cleanly.
-			V3 want = limpCorpse ? V3{} : Scl({ ac[0], ac[1], ac[2] }, h);
-			if (df > 0.0f) {
-				// tensed muscles: the joint's relative spin (child vs parent) is damped frame-rate-independently each step
-				const auto* wc = reinterpret_cast<const float*>(&a.sky.bodies[c].body->motion.angularVelocity);
-				const auto* wp = reinterpret_cast<const float*>(&a.sky.bodies[pb].body->motion.angularVelocity);
-				want = Sub(want, Scl({ wc[0] - wp[0], wc[1] - wp[1], wc[2] - wp[2] }, df));
-			}
-			const float lw = len(want);
-			if (lw > a.maxWant) {
-				a.maxWant = lw;
-				a.wantPart = p;
-				a.wantAge = a.age;
-			}
-			if (lw > 10.0f) {
-				want = Scl(want, 10.0f / lw);
-				++a.clamped;
-			}
-			// torque t with (inv_c + inv_p) t = want: the child turns by inv_c t, the parent back by inv_p t
-			M3 s{};
-			for (int e = 0; e < 9; ++e) {
-				s[e] = inv[c][e] + inv[pb][e];
-			}
-			const float det = s[0] * (s[4] * s[8] - s[5] * s[7]) - s[1] * (s[3] * s[8] - s[5] * s[6]) + s[2] * (s[3] * s[7] - s[4] * s[6]);
-			if (!(std::abs(det) > 1e-12f)) {
-				continue;
-			}
-			const M3 si{ (s[4] * s[8] - s[5] * s[7]) / det, (s[2] * s[7] - s[1] * s[8]) / det, (s[1] * s[5] - s[2] * s[4]) / det,
-				(s[5] * s[6] - s[3] * s[8]) / det, (s[0] * s[8] - s[2] * s[6]) / det, (s[2] * s[3] - s[0] * s[5]) / det,
-				(s[3] * s[7] - s[4] * s[6]) / det, (s[1] * s[6] - s[0] * s[7]) / det, (s[0] * s[4] - s[1] * s[3]) / det };
-			const V3 t = mul(si, want);
-			const V3 wc = mul(inv[c], t), wp = Scl(mul(inv[pb], t), -1.0f);
-			dw[c] = Add(dw[c], wc);
-			dw[pb] = Add(dw[pb], wp);
-			if (aboutJoint_ && a.sky.bodies[c].havePivot) {
-				auto cross = [](const V3& x, const V3& y) { return V3{ x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x }; };
-				const auto& mc = a.sky.bodies[c].body->motion.motionState;
-				const auto* oc = reinterpret_cast<const float*>(&mc.transform.translation);
-				const auto* qc = reinterpret_cast<const float*>(&mc.sweptTransform.rotation1);
-				const V3    piv = Add({ oc[0], oc[1], oc[2] }, Rot(Q{ qc[0], qc[1], qc[2], qc[3] }, a.sky.bodies[c].pivot));
-				const auto* cc = reinterpret_cast<const float*>(&mc.sweptTransform.centerOfMass1);
-				const auto* cp = reinterpret_cast<const float*>(&a.sky.bodies[pb].body->motion.motionState.sweptTransform.centerOfMass1);
-				dv[c] = Add(dv[c], cross(wc, Sub({ cc[0], cc[1], cc[2] }, piv)));
-				dv[pb] = Add(dv[pb], cross(wp, Sub({ cp[0], cp[1], cp[2] }, piv)));
-			}
-		}
-		if (!limpCorpse) {
-			for (int p = 0; p < 21; ++p) {
+		if (a.haveDrv) {
+			for (int p = 1; p < 21; ++p) {
 				if (a.severed & (1u << p)) {
 					continue;
 				}
-				const int    k = a.sky.partBody[p];
-				const float* e = a.ext.data() + p * 3;
-				if (k >= 0 && std::isfinite(e[0] + e[1] + e[2])) {
-					V3          turn = Scl(mul(inv[k], { e[0], e[1], e[2] }), h);
-					const float tl = len(turn);
-					a.extMax = std::max(a.extMax, tl);
-					if (tl > kMaxExtTurn) {
-						turn = Scl(turn, kMaxExtTurn / tl);
+				const int    c = a.sky.partBody[p], pb = a.sky.partBody[kParent[p]];
+				const float* ac = a.acc.data() + p * 3;
+				if (c < 0 || pb < 0 || c == pb || !std::isfinite(ac[0] + ac[1] + ac[2])) {
+					continue;
+				}
+				// Once a corpse reaches full limp, drop active muscle drives (keep only gentle joint damping) so
+				// hands/arms stop micro-twitching at 10+ rad/s and let Havok settle cleanly.
+				V3 want = limpCorpse ? V3{} : Scl({ ac[0], ac[1], ac[2] }, h);
+				if (df > 0.0f) {
+					// tensed muscles: the joint's relative spin (child vs parent) is damped frame-rate-independently each step
+					const auto* wc = reinterpret_cast<const float*>(&a.sky.bodies[c].body->motion.angularVelocity);
+					const auto* wp = reinterpret_cast<const float*>(&a.sky.bodies[pb].body->motion.angularVelocity);
+					want = Sub(want, Scl({ wc[0] - wp[0], wc[1] - wp[1], wc[2] - wp[2] }, df));
+				}
+				const float lw = len(want);
+				if (lw > a.maxWant) {
+					a.maxWant = lw;
+					a.wantPart = p;
+					a.wantAge = a.age;
+				}
+				if (lw > 10.0f) {
+					want = Scl(want, 10.0f / lw);
+					++a.clamped;
+				}
+				// torque t with (inv_c + inv_p) t = want: the child turns by inv_c t, the parent back by inv_p t
+				M3 s{};
+				for (int e = 0; e < 9; ++e) {
+					s[e] = inv[c][e] + inv[pb][e];
+				}
+				const float det = s[0] * (s[4] * s[8] - s[5] * s[7]) - s[1] * (s[3] * s[8] - s[5] * s[6]) + s[2] * (s[3] * s[7] - s[4] * s[6]);
+				if (!(std::abs(det) > 1e-12f)) {
+					continue;
+				}
+				const M3 si{ (s[4] * s[8] - s[5] * s[7]) / det, (s[2] * s[7] - s[1] * s[8]) / det, (s[1] * s[5] - s[2] * s[4]) / det,
+					(s[5] * s[6] - s[3] * s[8]) / det, (s[0] * s[8] - s[2] * s[6]) / det, (s[2] * s[3] - s[0] * s[5]) / det,
+					(s[3] * s[7] - s[4] * s[6]) / det, (s[1] * s[6] - s[0] * s[7]) / det, (s[0] * s[4] - s[1] * s[3]) / det };
+				const V3 t = mul(si, want);
+				const V3 wc = mul(inv[c], t), wp = Scl(mul(inv[pb], t), -1.0f);
+				dw[c] = Add(dw[c], wc);
+				dw[pb] = Add(dw[pb], wp);
+				if (aboutJoint_ && a.sky.bodies[c].havePivot) {
+					auto        cross = [](const V3& x, const V3& y) { return V3{ x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x }; };
+					const auto& mc = a.sky.bodies[c].body->motion.motionState;
+					const auto* oc = reinterpret_cast<const float*>(&mc.transform.translation);
+					const auto* qc = reinterpret_cast<const float*>(&mc.sweptTransform.rotation1);
+					const V3    piv = Add({ oc[0], oc[1], oc[2] }, Rot(Q{ qc[0], qc[1], qc[2], qc[3] }, a.sky.bodies[c].pivot));
+					const auto* cc = reinterpret_cast<const float*>(&mc.sweptTransform.centerOfMass1);
+					const auto* cp = reinterpret_cast<const float*>(&a.sky.bodies[pb].body->motion.motionState.sweptTransform.centerOfMass1);
+					dv[c] = Add(dv[c], cross(wc, Sub({ cc[0], cc[1], cc[2] }, piv)));
+					dv[pb] = Add(dv[pb], cross(wp, Sub({ cp[0], cp[1], cp[2] }, piv)));
+				}
+			}
+			if (!limpCorpse) {
+				for (int p = 0; p < 21; ++p) {
+					if (a.severed & (1u << p)) {
+						continue;
 					}
-					dw[k] = Add(dw[k], turn);
+					const int    k = a.sky.partBody[p];
+					const float* e = a.ext.data() + p * 3;
+					if (k >= 0 && std::isfinite(e[0] + e[1] + e[2])) {
+						V3          turn = Scl(mul(inv[k], { e[0], e[1], e[2] }), h);
+						const float tl = len(turn);
+						a.extMax = std::max(a.extMax, tl);
+						if (tl > kMaxExtTurn) {
+							turn = Scl(turn, kMaxExtTurn / tl);
+						}
+						dw[k] = Add(dw[k], turn);
+					}
 				}
-			}
-			for (int p = 0; p < 21; ++p) {
-				if (a.severed & (1u << p)) {
-					continue;
-				}
-				const int    k = a.sky.partBody[p];
-				const float* d = a.drv.data() + p * 6;
-				if (k >= 0 && std::isfinite(d[0] + d[1] + d[2])) {
-					const float im = reinterpret_cast<const float*>(&a.sky.bodies[k].body->motion.inertiaAndMassInv)[3];
-					dv[k] = Add(dv[k], Scl({ d[0], d[1], d[2] }, im * h));
+				for (int p = 0; p < 21; ++p) {
+					if (a.severed & (1u << p)) {
+						continue;
+					}
+					const int    k = a.sky.partBody[p];
+					const float* d = a.drv.data() + p * 6;
+					if (k >= 0 && std::isfinite(d[0] + d[1] + d[2])) {
+						const float im = reinterpret_cast<const float*>(&a.sky.bodies[k].body->motion.inertiaAndMassInv)[3];
+						dv[k] = Add(dv[k], Scl({ d[0], d[1], d[2] }, im * h));
+					}
 				}
 			}
 		}
@@ -419,16 +505,18 @@ namespace delirium
 			}
 			auto*    lv = reinterpret_cast<float*>(&mo.linearVelocity);
 			auto*    av = reinterpret_cast<float*>(&mo.angularVelocity);
-			V3 nl{ lv[0] + v.x, lv[1] + v.y, lv[2] + v.z };
+			const V3 baseLin = applyHandoff ? a.handoffLin[k] : V3{ lv[0], lv[1], lv[2] };
+			const V3 baseAng = applyHandoff ? a.handoffAng[k] : V3{ av[0], av[1], av[2] };
+			V3       nl{ baseLin.x + v.x, baseLin.y + v.y, baseLin.z + v.z };
 			if (cap > 0.0f) {
 				if (const float s = len(nl); s > cap) {
 					nl = Scl(nl, cap / s);
 				}
 			}
-			V3       na{ av[0] + dw[k].x, av[1] + dw[k].y, av[2] + dw[k].z };
-			// Delirium's own cap on a body's spin (3 turns/s, MAX_SPIN_NM): its muscles never spin a body past it. Spin
-			// Skyrim's contacts gave the body is kept
-			const float was = len({ av[0], av[1], av[2] }), now = len(na);
+			V3       na{ baseAng.x + dw[k].x, baseAng.y + dw[k].y, baseAng.z + dw[k].z };
+			// Delirium's own cap on a body's spin (2.2 turns/s): its muscles never spin a body past it. Spin
+			// Skyrim's contacts or LEAD->Torque handoff gave the body is kept
+			const float was = len(baseAng), now = len(na);
 			if (now > kMaxSpin && now > was) {
 				na = Scl(na, std::max(was, kMaxSpin) / now);
 				++a.spinCapped;

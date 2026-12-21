@@ -813,7 +813,20 @@ namespace delirium
 		PartsFromBodies(a, pos, rot);
 		std::array<V3, 21>   v{}, w{};
 		std::array<bool, 21> have{};
-		BodyVelocities(a, v, w, have);
+		if (a.handoffVel && dl.nm_agent_get_part_velocity) {
+			// On the exact LEAD -> FOLLOW handoff frame, Havok's substeps 2+ of LeadIn braked its bodies to ~0 m/s
+			// while ApplyTorques hasn't injected handoffLin/handoffAng yet: keep Delirium's true airborne velocities.
+			for (int i = 0; i < 21; ++i) {
+				float lv[3]{}, av[3]{};
+				if (dl.nm_agent_get_part_velocity(a.agent, i, lv, av) >= 0 && std::isfinite(lv[0] + lv[1] + lv[2] + av[0] + av[1] + av[2])) {
+					v[i] = { lv[0], lv[1], lv[2] };
+					w[i] = { av[0], av[1], av[2] };
+					have[i] = true;
+				}
+			}
+		} else {
+			BodyVelocities(a, v, w, have);
+		}
 		for (int i = 1; i < 21; ++i) {
 			if (!have[i] && kParent[i] >= 0) {
 				v[i] = v[kParent[i]];

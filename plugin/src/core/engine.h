@@ -245,6 +245,9 @@ namespace delirium
 			float                              ragdollAge{};  // age when Skyrim's ragdoll took her (ragdolled)
 			int                                others{};      // other NPCs' bodies in her physics as capsules right now (Others)
 			bool                               following{};   // torque drive: Delirium in FOLLOW mode on Skyrim's ragdoll
+			bool                               handoffVel{};  // one-shot exact velocity handoff on LEAD -> TorqueMode transition
+			std::vector<V3>                    handoffLin;    // per-body Havok world linear velocity (m/s)
+			std::vector<V3>                    handoffAng;    // per-body Havok world angular velocity (rad/s)
 			bool                               haveDrv{};
 			std::array<float, 21 * 6>          drv{};         // Delirium's force and torque per part from its last step (world)
 			std::array<float, 21 * 3>          acc{};         // Delirium's joint accelerations from its last step (world)
@@ -488,6 +491,7 @@ namespace delirium
 		bool  TorqueMode(const Active& a) const;
 		float LeadShare(const Active& a) const;  // F7's lead-in: 1 at its start, 0 at its end (and after)
 		void  MapParts(Active& a);
+		void  CaptureHandoffVelocities(Active& a);
 		void  ApplyTorques(Active& a, float a_dt);
 		void  PartsFromBodies(const Active& a, std::array<V3, 21>& pos, std::array<Q, 21>& rot) const;
 		// a_previous: from the bones as drawn last frame (previousWorld), for the speed she moved at

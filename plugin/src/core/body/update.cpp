@@ -375,6 +375,9 @@ namespace delirium
 			// an accumulator runs 0 steps one frame and 2 the next, and that stutter shakes CBPC/SMP physics
 			if (dt > 0.0f && TorqueMode(a)) {
 				if (!a.following) {
+					if (!a.takeover) {
+						CaptureHandoffVelocities(a);
+					}
 					dl.nm_agent_set_mode(a.agent, NM_MODE_FOLLOW);
 					a.following = true;
 					MapParts(a);

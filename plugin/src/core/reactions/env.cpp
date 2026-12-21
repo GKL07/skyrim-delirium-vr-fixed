@@ -224,8 +224,8 @@ namespace delirium
 			a.env.perched = false;
 		}
 
-		// 3. Stairs / steep slope while down in Skyrim's ragdoll (before limp)
-		if (TorqueMode(a) && !a.env.stairs && !a.env.water && !a.env.dangling && !a.relaxed && hSpeed > 0.7f) {
+		// 3. Stairs / steep slope while down in Skyrim's ragdoll (before limp, never mid-air)
+		if (TorqueMode(a) && a.flying == 0 && !a.env.stairs && !a.env.water && !a.env.dangling && !a.relaxed && hSpeed > 0.7f) {
 			const float dir[3]{ cv[0] / hSpeed, cv[1] / hSpeed, 0.0f };
 			const float down[3]{ 0.0f, 0.0f, -1.0f };
 			const float p0[3]{ cp[0], cp[1], cp[2] + 0.3f };
