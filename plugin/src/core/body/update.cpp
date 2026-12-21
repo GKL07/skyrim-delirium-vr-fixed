@@ -98,10 +98,9 @@ namespace delirium
 		if (!top || !Same3D(a, a_actor)) {
 			return;  // a new 3D: our bones are the old one's (AfterAnimation lets her go)
 		}
-		if (!a.knockQueued) {
-			// Upright: when PLANCK drives the active ragdoll, ShownPose is off and Skyrim owns the root cleanly.
-			// Otherwise, shift ShownPose rigidly with the new root so skinned meshes stay locked to live bones,
-			// rigid weapons, hair, and FSMP robes.
+		if (!a.knockQueued || (a.vrPlanckDriven && !a.ragdolled && !a_actor->IsInRagdollState())) {
+			// Upright (or 1-frame knockQueued gap before Skyrim enters ragdoll state): when PLANCK drives the active
+			// ragdoll, ShownPose is off and Skyrim owns the root cleanly. Otherwise shift ShownPose rigidly with the root.
 			if (!a.vrPlanckDriven && !a.vrExpectPlanck) {
 				const RE::NiTransform newTop = top->parent ? (top->parent->world * top->local) : top->local;
 				ShiftShown(a, newTop, false);
@@ -795,14 +794,19 @@ namespace delirium
 			const bool  headLow = (headAbove < 1.0f) || (fallen && a.offBalance > 1.0f);
 			bool        overLedge = false;
 			if ((!a.knockQueued || a.pinned) && a.flying == 0 && collision_) {
-				const float down[3]{ 0.0f, 0.0f, -1.0f };
-				const float footZ = std::min(fl[2], fr[2]);
-				const float fProbe[3]{ pp[0], pp[1], footZ + 0.20f };
-				float       fd = 0.0f, fn[3]{};
-				const bool  hasFloorUnder = dl.nm_world_raycast(a.world, fProbe, down, 1.6f, &fd, fn) > 0;
-				const float dropUnder = hasFloorUnder ? (fd - 0.20f) : 2.5f;
-				// Truly past a cliff/ledge edge (giving teeter room to catch on the lip, and never firing on 0.3 m stairs)
-				overLedge = (dropUnder > 0.85f) && (cv[2] < -0.9f || (fallen && dropUnder > 1.0f));
+				const auto* cc = a_actor->GetCharController();
+				const bool  skyInAir = cc && cc->context.currentState == RE::hkpCharacterStateType::kInAir;
+				const bool  movedOffSpawn = (pp[0] * pp[0] + pp[1] * pp[1]) >= 0.0625f;  // >= 0.25 m lateral travel from origin
+				if (skyInAir || movedOffSpawn) {
+					const float down[3]{ 0.0f, 0.0f, -1.0f };
+					const float footZ = std::min(fl[2], fr[2]);
+					const float fProbe[3]{ pp[0], pp[1], footZ + 0.20f };
+					float       fd = 0.0f, fn[3]{};
+					const bool  hasFloorUnder = dl.nm_world_raycast(a.world, fProbe, down, 1.6f, &fd, fn) > 0;
+					const float dropUnder = hasFloorUnder ? (fd - 0.20f) : 2.5f;
+					// Truly past a cliff/ledge edge (giving teeter room to catch on the lip, and never firing on 0.3 m stairs)
+					overLedge = (dropUnder > 0.85f) && (cv[2] < -0.9f || (fallen && dropUnder > 1.0f));
+				}
 			}
 			if (a.pinned) {
 				// dead on her feet: fell off a ledge -> mid-air dying fall; else down or time up -> ground dying
@@ -861,11 +865,14 @@ namespace delirium
 				logger::info("{:08X}: down after {:.2f} s: {}", a_actor->GetFormID(), a.age,
 					wasFlying ? "landed" : fallen ? "Delirium says she fell" : "balance lost for 0.25 s");
 				// balance lost (or landed from a fall): hand the actor to Skyrim's own ragdoll state now, while our pose is
-				// still close to the animation Skyrim builds its ragdoll from (no push of its own); DriveRagdoll follows Delirium
+				// still close to the animation Skyrim builds its ragdoll from (no push of its own); DriveRagdoll keeps
+				// feeding PLANCK until IsInRagdollState() turns on, then DriveToTargets + handoff carry into TorqueMode.
 				a.knockQueued = true;
 				a.flying = 0;
 				a.vrExpectPlanck = false;
-				a.vrPlanckDriven = false;
+				if (wasFlying || a.ragdolled || a_actor->IsInRagdollState()) {
+					a.vrPlanckDriven = false;
+				}
 				FreeCombat(a);  // her flag off before Skyrim's knock reads it
 				StopEnv(a, true);
 				if (a.writheFor > 0.0f && !a.death) {
@@ -978,7 +985,7 @@ namespace delirium
 			// the frame Skyrim switches to its ragdoll has no pose copy at all (and we only learn that a frame later):
 			// while knocked, put our pose on the bones here too, so a frame without a copy still draws ours. Held still
 			// too: with only Skyrim's one copy a frame, its own pose (0.1-0.2 m off ours) showed through as a twitch
-			if (a.knockQueued && !TorqueMode(a) && !vrmods::HiggsHolds(a_actor)) {
+			if (a.knockQueued && !TorqueMode(a) && !(a.vrPlanckDriven && !a.ragdolled && !a_actor->IsInRagdollState()) && !vrmods::HiggsHolds(a_actor)) {
 				if (a.copies == 0) {
 					logger::info("  age {:.3f}: the last frame had no pose copy", a.age);
 				}
@@ -1105,11 +1112,10 @@ namespace delirium
 				Unshow(a);
 				return;
 			}
-			// Upright NPC driven through PLANCK's active ragdoll (or awaiting first DriveToPose with PLANCK verified
-			// in the Havok world): PLANCK's postPhysics pose copy writes the simulated Havok ragdoll pose straight
-			// into the skeleton. Keep ShownPose off from frame 0 onward so visual mesh, hitboxes, rigid weapons,
-			// bows/quivers, hair, and FSMP robes stay 100% locked together.
-			if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState()) {
+			// Upright NPC driven through PLANCK's active ragdoll (including the 1-frame knockQueued gap until
+			// IsInRagdollState() turns on): PLANCK's postPhysics pose copy writes the simulated Havok ragdoll pose
+			// straight into the skeleton. Keep ShownPose off so visual mesh, hitboxes, weapons, and hair stay locked.
+			if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.ragdolled && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState()) {
 				Unshow(a);
 				return;
 			}

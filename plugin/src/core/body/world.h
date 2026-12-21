@@ -24,6 +24,9 @@ namespace delirium::world
 	[[nodiscard]] std::vector<Capsule> Capsules(RE::Actor* a_actor);
 	// an actor on their feet whose ragdoll is in no world (the player): the upright volume they stand in, as one capsule
 	[[nodiscard]] Capsule Standing(RE::Actor* a_actor);
+	// lightweight proxy capsules (1 standing pillar when upright, 1-2 bone capsules when seated/crouched/downed)
+	// without acquiring BSAnimationGraphManager::updateLock (prevents cross-actor BSSpinLock deadlocks)
+	[[nodiscard]] std::vector<Capsule> Proxy(RE::Actor* a_actor);
 
 	// main thread: her ragdoll bodies into her cell's Havok world while she stands (Skyrim keeps them on her
 	// animation, keyframed); false: nothing added

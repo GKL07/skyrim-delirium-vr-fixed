@@ -329,11 +329,13 @@ namespace delirium
 		patch->builtAt = now;
 
 		bool ok = false;
+		bool capped = false;
 		if (collision_ && a_cell) {
 			const auto  t0 = std::chrono::steady_clock::now();
 			Tris        mesh;
 			GatherStats st;
 			ok = GatherStatic(a_cell, a_center, origin, colRadius_, colHeight_, colMaxTris_, mesh, st);
+			capped = st.capped > 0;
 			if (ok && mesh.Count() > 0) {
 				if (dl.nm_world_add_mesh(patch->world.get(), mesh.pos.data(), static_cast<std::int32_t>(mesh.pos.size() / 3), mesh.idx.data(),
 						static_cast<std::int32_t>(mesh.Count()), nullptr) < 0) {
@@ -365,13 +367,16 @@ namespace delirium
 					st.unknown.empty() ? "" : "; boxed:" + st.unknown);
 			}
 		}
-		// Only spawn a fallback flat floor when Skyrim returned 0 triangles (prevents 200 m invisible skywalks past cliff edges)
-		if (patch->tris == 0) {
+		// Spawn a fallback flat floor when Skyrim returned 0 triangles, OR when maxTris capped out before any
+		// ground triangle reached the actor's feet (prevents falling through the world in dense modded towns).
+		const bool cappedNoGround = !a_quiet && ok && capped && !patch->hasGround;
+		if (patch->tris == 0 || cappedNoGround) {
 			dl.nm_world_add_floor(patch->world.get(), 0, 0, 0, 100.0f);
 			if (!a_quiet) {
-				logger::info("world: flat floor at the feet (empty collision)");
+				logger::info("world: flat floor at the feet ({})", patch->tris == 0 ? "empty collision" : "cap hit with no ground under pelvis");
 			}
-		} else if (collision_ && ok) {
+		}
+		if (patch->tris > 0 && collision_ && ok) {
 			std::scoped_lock wl(worldCacheLock_);
 			if (worldCache_.size() >= kMaxCachedPatches) {
 				worldCache_.erase(worldCache_.begin());

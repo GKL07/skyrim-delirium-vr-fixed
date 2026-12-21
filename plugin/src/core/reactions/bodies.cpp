@@ -103,20 +103,15 @@ namespace delirium
 					continue;
 				}
 				const float body = (t->IsDead() || t->IsInRagdollState()) && !DeadOnFeet(t.get()) ? 0.0f : 1.0f;
-				for (const auto& c : world::Capsules(t.get())) {
+				for (const auto& c : world::Proxy(t.get())) {
 					put(c, body);
 				}
 			}
-			// the player: Skyrim moves them and nothing of hers can, so solid. Their ragdoll when it is in the world
-			// (knocked down), else the volume they stand in
+			// the player: Skyrim moves them and nothing of hers can, so solid (1 standing pillar, or bone proxy if down/seated)
 			if (auto* pc = RE::PlayerCharacter::GetSingleton();
 				pc && pc->Get3D(false) && !pc->IsOnMount() && pc->GetPosition().GetDistance(a_actor->GetPosition()) <= kNear) {
-				const auto ragdoll = world::Capsules(pc);
-				for (const auto& c : ragdoll) {
+				for (const auto& c : world::Proxy(pc)) {
 					put(c, 0.0f);
-				}
-				if (ragdoll.empty()) {
-					put(world::Standing(pc), 0.0f);
 				}
 			}
 		}
@@ -303,14 +298,18 @@ namespace delirium
 			if (mine.at.empty()) {
 				return;
 			}
-			const auto   hers = world::Bodies(t.get());
-			float        best = 0.0f;
-			RE::NiPoint3 at, vel;
+			// Sample standing target t lock-free via Standing(t) instead of world::Bodies(t), which would acquire
+			// another actor's BSAnimationGraphManager::updateLock BSSpinLock on an animation worker thread (AB-BA deadlock).
+			const auto                 st = world::Standing(t.get());
+			const RE::NiPoint3         tPts[3]{ st.a, (st.a + st.b) * 0.5f, st.b };
+			const float                touch = kTouch + st.radius;
+			float                      best = 0.0f;
+			RE::NiPoint3               at, vel;
 			for (std::size_t i = 0; i < mine.at.size(); ++i) {
-				for (std::size_t j = 0; j < hers.at.size(); ++j) {
-					auto        gap = hers.at[j] - mine.at[i];
+				for (const auto& tp : tPts) {
+					auto        gap = tp - mine.at[i];
 					const float d = gap.Length();
-					if (d > kTouch || d < 1e-4f) {
+					if (d > touch || d < 1e-4f) {
 						continue;
 					}
 					gap /= d;
@@ -318,10 +317,10 @@ namespace delirium
 					if (mine.vel[i].Dot(gap) < 0.5f * least) {
 						continue;
 					}
-					const auto rel = mine.vel[i] - hers.vel[j];
+					const auto rel = mine.vel[i] - st.vel;
 					if (const float s = rel.Length(); rel.Dot(gap) > 0.0f && s > best) {
 						best = s;
-						at = (mine.at[i] + hers.at[j]) * 0.5f;
+						at = (mine.at[i] + tp) * 0.5f;
 						vel = rel;
 					}
 				}

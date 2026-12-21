@@ -164,6 +164,48 @@ namespace delirium::world
 		return { feet + RE::NiPoint3(0.0f, 0.0f, kRadius), feet + RE::NiPoint3(0.0f, 0.0f, tall - kRadius), kRadius, vel * s };
 	}
 
+	std::vector<Capsule> Proxy(RE::Actor* a_actor)
+	{
+		const auto* st = a_actor->AsActorState();
+		const bool  upright = !a_actor->IsDead() && !a_actor->IsInRagdollState() && !a_actor->IsSneaking() &&
+		                      (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal);
+		if (upright) {
+			return { Standing(a_actor) };
+		}
+		// seated, crouched, or downed: 1-2 bone capsules (torso/head + lower body) without locking Havok/animation graphs
+		if (auto* root = a_actor->Get3D(false)) {
+			const float s = RE::bhkWorld::GetWorldScale();
+			auto*       pelvis = root->GetObjectByName("NPC Pelvis [Pelv]");
+			auto*       head = root->GetObjectByName("NPC Head [Head]");
+			if (pelvis && head) {
+				const auto p = pelvis->world.translate * s;
+				const auto h = head->world.translate * s;
+				const auto ok = [](const RE::NiPoint3& a, const RE::NiPoint3& b) {
+					const auto d = b - a;
+					return std::isfinite(a.x + a.y + a.z + b.x + b.y + b.z) && d.Length() < 3.0f;
+				};
+				if (ok(p, h)) {
+					RE::NiPoint3 vel;
+					a_actor->GetLinearVelocity(vel);
+					const auto           v = vel * s;
+					std::vector<Capsule> out;
+					out.reserve(2);
+					out.push_back({ p, h, 0.22f, v });
+					auto* lf = root->GetObjectByName("NPC L Foot [Lft ]");
+					auto* rf = root->GetObjectByName("NPC R Foot [Rft ]");
+					if (lf || rf) {
+						const auto f = (lf && rf ? (lf->world.translate + rf->world.translate) * 0.5f : (lf ? lf : rf)->world.translate) * s;
+						if (ok(f, p)) {
+							out.push_back({ f, p, 0.20f, v });
+						}
+					}
+					return out;
+				}
+			}
+		}
+		return { Standing(a_actor) };
+	}
+
 	bool Add(RE::Actor* a_actor, bool a_log)
 	{
 		auto* world = CellWorld(a_actor);

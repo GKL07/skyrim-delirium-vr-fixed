@@ -834,10 +834,11 @@ namespace delirium
 			}
 			// Upright NPC with PLANCK active: feed Delirium's pose straight into hkbGeneratorOutput before PLANCK's
 			// DriveToPoseHook so PLANCK drives the Havok ragdoll natively (no warp-eject, no velocity-overwrite fighting
-			// VR hands/weapons/HIGGS grabs, and 1:1 visual/hitbox sync). Check a_driver->ragdoll->rigidBodies directly
-			// instead of a.sky.InWorld() so this works on frame 0 before LinkSkyrim() populates a.sky.bodies.
+			// VR hands/weapons/HIGGS grabs, and 1:1 visual/hitbox sync). Keep driving through the 1-frame gap after
+			// a.knockQueued is set until IsInRagdollState() actually turns on, so PLANCK never snaps the falling NPC
+			// back to a standing idle pose right before KnockExplosion builds Skyrim's ragdoll.
 			bool ragdollInWorld = false;
-			if (!a.ragdolled && !a.knockQueued && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState() && vrmods::Planck() && a_driver->ragdoll) {
+			if (!a.ragdolled && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState() && vrmods::Planck() && a_driver->ragdoll) {
 				for (auto* b : a_driver->ragdoll->rigidBodies) {
 					if (b && b->world) {
 						ragdollInWorld = true;

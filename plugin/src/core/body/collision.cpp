@@ -373,11 +373,12 @@ namespace delirium
 							++st.triangles;
 							// Skyrim Havok treats thin mesh triangles (fences, railings, walls, logs, doors) as double-sided,
 							// while Delirium collides one-sided (+n only). Emit a 4 mm-backed reverse face ONLY for steep
-							// non-terrain/non-ground obstacles so NPCs cannot noclip through thin fences or walls without
-							// doubling thousands of hillside/terrain triangles.
-							const bool isGround = curLayer == RE::COL_LAYER::kTerrain || curLayer == RE::COL_LAYER::kGround ||
-							                      curLayer == RE::COL_LAYER::kStairHelper || curLayer == RE::COL_LAYER::kCollisionBox;
-							if (!isGround && std::abs(n.z) < 0.55f && !Full()) {
+							// non-terrain/non-ground/non-tree obstacles so NPCs cannot noclip through thin fences or walls
+							// without doubling thousands of hillside/terrain or modded tree triangles.
+							const bool isGroundOrTree = curLayer == RE::COL_LAYER::kTerrain || curLayer == RE::COL_LAYER::kGround ||
+							                            curLayer == RE::COL_LAYER::kStairHelper || curLayer == RE::COL_LAYER::kCollisionBox ||
+							                            curLayer == RE::COL_LAYER::kTrees;
+							if (!isGroundOrTree && std::abs(n.z) < 0.55f && !Full()) {
 								const P off = n * (0.004f / toMetres);
 								Tri(wa - off, wc - off, wb - off);
 								++st.triangles;
@@ -521,6 +522,32 @@ namespace delirium
 		}
 		Gather g{ c - P{ r, r, h }, c + P{ r, r, h }, P{ a_origin.x * s, a_origin.y * s, a_origin.z * s }, kUnit / s, a_maxTris, a_out, a_stats, {}, {} };
 
+		auto layerPriority = [](RE::COL_LAYER a_l) -> int {
+			using L = RE::COL_LAYER;
+			switch (a_l) {
+			case L::kTerrain:
+			case L::kGround:
+				return 0;  // always gather terrain/ground first so NPCs can never fall through the world
+			case L::kStairHelper:
+			case L::kStatic:
+			case L::kAnimStatic:
+				return 1;  // floors, bridges, walls, doors, stairs
+			case L::kTrees:
+				return 3;  // dense modded tree/foliage meshes last
+			default:
+				return 2;  // props, fences, clutter, collision boxes
+			}
+		};
+
+		struct Candidate
+		{
+			const RE::hkpCollidable* cd{};
+			Xf                       x;
+			RE::COL_LAYER            layer{ RE::COL_LAYER::kStatic };
+			int                      prio{ 2 };
+			float                    distSq{ 0.0f };
+		};
+
 		RE::BSReadLockGuard lock(bhk->worldLock);
 		Collector           col;
 		col.found.reserve(256);
@@ -528,6 +555,9 @@ namespace delirium
 		box.min = Hk(g.qmin);
 		box.max = Hk(g.qmax);
 		hk->broadPhase->QuerySingleAabbWithCollector(box, &col);
+
+		std::vector<Candidate> cands;
+		cands.reserve(col.found.size());
 		for (const auto* h0 : col.found) {
 			const auto* th = static_cast<const RE::hkpTypedBroadPhaseHandle*>(h0);
 			if (th->ownerOffset == RE::hkpTypedBroadPhaseHandle::kInvalidOffset) {
@@ -549,14 +579,22 @@ namespace delirium
 			if (!Sane(x)) {
 				continue;
 			}
+			const P d = x.t - c;
+			cands.push_back({ cd, x, layer, layerPriority(layer), Dot(d, d) });
+		}
+		std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
+			return a.prio != b.prio ? a.prio < b.prio : a.distSq < b.distSq;
+		});
+
+		for (const auto& item : cands) {
 			++a_stats.bodies;
-			g.curLayer = layer;
-			if (!WalkGuarded(&g, cd->shape, &x)) {
-				const auto* ref = RE::TESHavokUtilities::FindCollidableRef(*cd);
+			g.curLayer = item.layer;
+			if (!WalkGuarded(&g, item.cd->shape, &item.x)) {
+				const auto* ref = RE::TESHavokUtilities::FindCollidableRef(*item.cd);
 				const auto* base = ref ? ref->GetBaseObject() : nullptr;
 				a_stats.unknown += fmt::format(" crash[ref {:08X} base {:08X} '{}' layer {} shape type {}]", ref ? ref->GetFormID() : 0,
-					base ? base->GetFormID() : 0, base ? base->GetName() : "", static_cast<int>(cd->GetCollisionLayer()),
-					cd->shape ? static_cast<int>(cd->shape->type) : 0);
+					base ? base->GetFormID() : 0, base ? base->GetName() : "", static_cast<int>(item.cd->GetCollisionLayer()),
+					item.cd->shape ? static_cast<int>(item.cd->shape->type) : 0);
 			}
 			if (g.Full()) {
 				break;
