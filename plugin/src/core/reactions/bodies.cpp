@@ -56,6 +56,23 @@ namespace delirium
 			return !a->IsPlayerRef() && !a->IsDead() && !a->IsDisabled() && a->Get3D(false) && !a->IsInRagdollState() &&
 			       a->AsActorState()->GetKnockState() == RE::KNOCK_STATE_ENUM::kNormal;
 		}
+
+		// Live body position in game units: for a ragdolled or HIGGS-carried actor, GetPosition() often lags meters
+		// behind the Havok bodies until Skyrim syncs the actor ref, so prefer the live pelvis bone when available.
+		RE::NiPoint3 BodyPos(RE::Actor* a_actor)
+		{
+			if (a_actor->IsInRagdollState()) {
+				if (auto* root = a_actor->Get3D(false)) {
+					if (auto* pelvis = root->GetObjectByName("NPC Pelvis [Pelv]")) {
+						const auto& p = pelvis->world.translate;
+						if (std::isfinite(p.x + p.y + p.z)) {
+							return p;
+						}
+					}
+				}
+			}
+			return a_actor->GetPosition();
+		}
 	}
 
 	bool Engine::Upright(RE::Actor* a_actor)
@@ -97,9 +114,10 @@ namespace delirium
 			const auto put = [&](const world::Capsule& c, float a_body) {
 				caps.insert(caps.end(), { c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.radius, c.vel.x, c.vel.y, c.vel.z, a_body });
 			};
+			const auto myPos = BodyPos(a_actor);
 			for (const auto& h : world::Added()) {
 				const auto t = h.get();
-				if (!t || t.get() == a_actor || !t->Get3D(false) || t->IsDisabled() || t->GetPosition().GetDistance(a_actor->GetPosition()) > kNear) {
+				if (!t || t.get() == a_actor || !t->Get3D(false) || t->IsDisabled() || BodyPos(t.get()).GetDistance(myPos) > kNear) {
 					continue;
 				}
 				const float body = (t->IsDead() || t->IsInRagdollState()) && !DeadOnFeet(t.get()) ? 0.0f : 1.0f;
@@ -109,7 +127,7 @@ namespace delirium
 			}
 			// the player: Skyrim moves them and nothing of hers can, so solid (1 standing pillar, or bone proxy if down/seated)
 			if (auto* pc = RE::PlayerCharacter::GetSingleton();
-				pc && pc->Get3D(false) && !pc->IsOnMount() && pc->GetPosition().GetDistance(a_actor->GetPosition()) <= kNear) {
+				pc && pc->Get3D(false) && !pc->IsOnMount() && pc->GetPosition().GetDistance(myPos) <= kNear) {
 				for (const auto& c : world::Proxy(pc)) {
 					put(c, 0.0f);
 				}
@@ -173,13 +191,18 @@ namespace delirium
 		}
 		const bool down = a_actor->IsInRagdollState() && !upright;  // dead on her feet: Skyrim's ragdoll, but Delirium has her up
 		if ((down || upright) && vrMeetStrikes_) {
-			// Only scan nearby standing NPCs when this body is actually moving fast enough to strike (or is active in
-			// Delirium); avoids cross-acquiring animation graph BSSpinLocks every frame for resting dead corpses.
-			bool checkStrikes = upright || (FindActive(a_actor) != nullptr);
+			// Check strikes for upright active NPCs, Delirium-active ragdolls, any living ragdoll (including HIGGS-held /
+			// HIGGS-thrown NPCs, where GetLinearVelocity() is zero because the char controller is inactive), and moving
+			// dead corpses (lock-free pelvis delta check so resting corpses still cost zero animation graph locks).
+			bool checkStrikes = upright || !a_actor->IsDead() || (FindActive(a_actor) != nullptr) ||
+			                    vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, 2.5f);
 			if (!checkStrikes && down) {
-				RE::NiPoint3 lv{};
-				a_actor->GetLinearVelocity(lv);
-				checkStrikes = (lv.SqrLength() * kUnit * kUnit) > 0.5f;
+				if (auto* root = a_actor->Get3D(false)) {
+					if (auto* pelvis = root->GetObjectByName("NPC Pelvis [Pelv]")) {
+						const auto dp = (pelvis->world.translate - pelvis->previousWorld.translate) * kUnit;
+						checkStrikes = std::isfinite(dp.x + dp.y + dp.z) && dp.SqrLength() > 0.000225f;
+					}
+				}
 			}
 			if (checkStrikes) {
 				Strikes(a_actor, down);
@@ -280,12 +303,13 @@ namespace delirium
 
 	void Engine::Strikes(RE::Actor* a_body, bool a_down)
 	{
+		const auto    bodyPos = BodyPos(a_body);
 		const float   least = a_down ? bodySpeed_ : stumbleSpeed_;
 		world::Sample mine;
 		bool          sampled = false;
 		for (const auto& h : world::Added()) {
 			const auto t = h.get();
-			if (!t || t.get() == a_body || !Stands(t.get()) || t->GetPosition().GetDistance(a_body->GetPosition()) > kNear) {
+			if (!t || t.get() == a_body || !Stands(t.get()) || t->GetPosition().GetDistance(bodyPos) > kNear) {
 				continue;
 			}
 			if (!a_down && Upright(t.get())) {
@@ -300,29 +324,31 @@ namespace delirium
 			}
 			// Sample standing target t lock-free via Standing(t) instead of world::Bodies(t), which would acquire
 			// another actor's BSAnimationGraphManager::updateLock BSSpinLock on an animation worker thread (AB-BA deadlock).
-			const auto                 st = world::Standing(t.get());
-			const RE::NiPoint3         tPts[3]{ st.a, (st.a + st.b) * 0.5f, st.b };
-			const float                touch = kTouch + st.radius;
-			float                      best = 0.0f;
-			RE::NiPoint3               at, vel;
+			// Use exact closest point on the standing capsule axis [st.a, st.b] so adult torsos have no vertical blind spots.
+			const auto         st = world::Standing(t.get());
+			const RE::NiPoint3 ab = st.b - st.a;
+			const float        ab2 = ab.SqrLength();
+			const float        touch = kTouch + st.radius;
+			float              best = 0.0f;
+			RE::NiPoint3       at, vel;
 			for (std::size_t i = 0; i < mine.at.size(); ++i) {
-				for (const auto& tp : tPts) {
-					auto        gap = tp - mine.at[i];
-					const float d = gap.Length();
-					if (d > touch || d < 1e-4f) {
-						continue;
-					}
-					gap /= d;
-					// the body has to come at her: her own walk into one that lies still is not a strike
-					if (mine.vel[i].Dot(gap) < 0.5f * least) {
-						continue;
-					}
-					const auto rel = mine.vel[i] - st.vel;
-					if (const float s = rel.Length(); rel.Dot(gap) > 0.0f && s > best) {
-						best = s;
-						at = (mine.at[i] + tp) * 0.5f;
-						vel = rel;
-					}
+				const float        u = ab2 > 1e-6f ? std::clamp((mine.at[i] - st.a).Dot(ab) / ab2, 0.0f, 1.0f) : 0.0f;
+				const RE::NiPoint3 tp = st.a + ab * u;
+				auto               gap = tp - mine.at[i];
+				const float        d = gap.Length();
+				if (d > touch || d < 1e-4f) {
+					continue;
+				}
+				gap /= d;
+				// the body has to come at her: her own walk into one that lies still is not a strike
+				if (mine.vel[i].Dot(gap) < 0.5f * least) {
+					continue;
+				}
+				const auto rel = mine.vel[i] - st.vel;
+				if (const float s = rel.Length(); rel.Dot(gap) > 0.0f && s > best) {
+					best = s;
+					at = (mine.at[i] + tp) * 0.5f;
+					vel = rel;
 				}
 			}
 			if (best < least) {

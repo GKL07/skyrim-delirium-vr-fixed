@@ -187,7 +187,13 @@ namespace delirium::world
 				if (ok(p, h)) {
 					RE::NiPoint3 vel;
 					a_actor->GetLinearVelocity(vel);
-					const auto           v = vel * s;
+					auto v = vel * s;
+					if (a_actor->IsInRagdollState() && v.SqrLength() < 1e-4f) {
+						const auto dp = (pelvis->world.translate - pelvis->previousWorld.translate) * s;
+						if (std::isfinite(dp.x + dp.y + dp.z) && dp.SqrLength() < 0.25f) {
+							v = dp * 60.0f;
+						}
+					}
 					std::vector<Capsule> out;
 					out.reserve(2);
 					out.push_back({ p, h, 0.22f, v });
@@ -312,36 +318,79 @@ namespace delirium::world
 
 	void Collide()
 	{
-		if (g_filterWas) {
-			return;
-		}
 		auto* f = RE::bhkCollisionFilter::GetSingleton();
 		if (!f) {
 			return;
 		}
-		g_filterWas.emplace();
-		std::ranges::copy(f->layerBitfields, g_filterWas->begin());
-		// a standing NPC's bodies are on Biped; a seated or furniture-bound one's on BipedNoCC (seen: Lydia, Bassianus
-		// in the inn); a knocked-down one's on DeadBip, living or not (seen: Lydia in the air after Skyrim's push)
-		for (const auto a : { Layer::kBiped, Layer::kBipedNoCC, Layer::kDeadBip }) {
-			Allow(*f, a, Layer::kBiped);
-			Allow(*f, a, Layer::kBipedNoCC);
-			Allow(*f, a, Layer::kDeadBip);
+		constexpr std::uint64_t kNeed = (1ull << std::to_underlying(Layer::kBiped)) |
+		                                (1ull << std::to_underlying(Layer::kBipedNoCC)) |
+		                                (1ull << std::to_underlying(Layer::kDeadBip));
+		const auto hasAll = [&]() {
+			return (f->layerBitfields[std::to_underlying(Layer::kBiped)] & kNeed) == kNeed &&
+			       (f->layerBitfields[std::to_underlying(Layer::kBipedNoCC)] & kNeed) == kNeed &&
+			       (f->layerBitfields[std::to_underlying(Layer::kDeadBip)] & kNeed) == kNeed;
+		};
+		if (g_filterWas && hasAll()) {
+			return;
 		}
-		for (std::size_t i = 0; i < 64; ++i) {
-			g_filterOurs[i] = f->layerBitfields[i] & ~(*g_filterWas)[i];
+		const bool firstTime = !g_filterWas.has_value();
+		const auto bipedBefore = f->layerBitfields[std::to_underlying(Layer::kBiped)];
+		// Acquire the active cell's Havok world write lock (as PLANCK does) before updating layerBitfields.
+		RE::bhkWorld* bhk = nullptr;
+		if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
+			bhk = CellWorld(pc);
+		}
+		auto apply = [&]() {
+			if (!g_filterWas) {
+				g_filterWas.emplace();
+				std::ranges::copy(f->layerBitfields, g_filterWas->begin());
+			}
+			std::array<std::uint64_t, 64> before{};
+			std::ranges::copy(f->layerBitfields, before.begin());
+			// a standing NPC's bodies are on Biped; a seated or furniture-bound one's on BipedNoCC (seen: Lydia, Bassianus
+			// in the inn); a knocked-down one's on DeadBip, living or not (seen: Lydia in the air after Skyrim's push)
+			for (const auto a : { Layer::kBiped, Layer::kBipedNoCC, Layer::kDeadBip }) {
+				Allow(*f, a, Layer::kBiped);
+				Allow(*f, a, Layer::kBipedNoCC);
+				Allow(*f, a, Layer::kDeadBip);
+			}
+			for (std::size_t i = 0; i < 64; ++i) {
+				g_filterOurs[i] |= f->layerBitfields[i] & ~before[i];
+			}
+		};
+		if (bhk) {
+			RE::BSWriteLockGuard wl(bhk->worldLock);
+			apply();
+		} else {
+			apply();
 		}
 		g_filterApplied.store(true, std::memory_order_release);
 		g_changed = true;
-		logger::info("world: biped bodies meet each other; Biped's row {:016X} (was {:016X}), DeadBip's row {:016X}",
+		logger::info("world: biped bodies meet each other{}; Biped's row {:016X} (was {:016X}), DeadBip's row {:016X}",
+			firstTime ? "" : " (re-applied after Havok world change)",
 			f->layerBitfields[std::to_underlying(Layer::kBiped)],
-			(*g_filterWas)[std::to_underlying(Layer::kBiped)],
+			bipedBefore,
 			f->layerBitfields[std::to_underlying(Layer::kDeadBip)]);
 	}
 
 	bool FilterApplied()
 	{
-		return g_filterApplied.load(std::memory_order_acquire);
+		if (!g_filterApplied.load(std::memory_order_acquire)) {
+			return false;
+		}
+		auto* f = RE::bhkCollisionFilter::GetSingleton();
+		if (!f) {
+			return true;
+		}
+		// PLANCK resets Biped's row to 0 and ReSyncLayerBitfields on every Havok world change (cell load/fast travel),
+		// clearing Biped <-> DeadBip and Biped <-> BipedNoCC when PLANCK's enableBipedDeadBipCollision is false.
+		// Check the live bits so Meet() immediately re-applies them after every world transition.
+		constexpr std::uint64_t kNeed = (1ull << std::to_underlying(Layer::kBiped)) |
+		                                (1ull << std::to_underlying(Layer::kBipedNoCC)) |
+		                                (1ull << std::to_underlying(Layer::kDeadBip));
+		return (f->layerBitfields[std::to_underlying(Layer::kBiped)] & kNeed) == kNeed &&
+		       (f->layerBitfields[std::to_underlying(Layer::kBipedNoCC)] & kNeed) == kNeed &&
+		       (f->layerBitfields[std::to_underlying(Layer::kDeadBip)] & kNeed) == kNeed;
 	}
 
 	bool Changed()
