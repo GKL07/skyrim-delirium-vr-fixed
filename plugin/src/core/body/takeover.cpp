@@ -88,7 +88,7 @@ namespace delirium
 			}
 		}
 		auto*              cell = a_actor->GetParentCell();
-		const RE::NiPoint3 pos = a_actor->GetPosition();
+		const RE::NiPoint3 actorPos = a_actor->GetPosition();
 		// CRITICAL: release lock_ BEFORE calling world::HasBodiesInWorld (acquires BSAnimationGraphManager::updateLock
 		// BSSpinLock) and AcquireWorldPatch -> GatherStatic (acquires bhkWorld->worldLock read lock), because Skyrim's
 		// animation/physics threads acquire those locks in the reverse order (prevents AB-BA freeze deadlocks).
@@ -102,7 +102,7 @@ namespace delirium
 			hasPlanckBodies = world::HasBodiesInWorld(a_actor);
 		}
 		if (hasPlanckBodies) {
-			patch = AcquireWorldPatch(cell, pos, nullptr, false);
+			patch = AcquireWorldPatch(cell, actorPos, nullptr, false);
 		}
 		if (wasLocked) {
 			a_engineLock.lock();
