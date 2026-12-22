@@ -209,7 +209,8 @@ namespace delirium
 			return destruction ? Engine::kMagic : -1;
 		}
 
-		std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_lastSpellHit;  // hit sink thread only
+		std::mutex                                                             g_spellHitLock;
+		std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_lastSpellHit;
 
 		bool Staggers(const RE::MagicItem* a_magic)
 		{
@@ -347,9 +348,13 @@ namespace delirium
 				}
 				const bool spell = kind != Engine::kArrow;
 				if (spell && !channel) {
-					// a spell sends one hit per effect, all at once: one reaction
-					const auto now = std::chrono::steady_clock::now();
-					auto&      last = g_lastSpellHit[target->GetFormID()];
+					// a spell sends one hit per effect, all at once: one reaction (HitSink runs on worker threads!)
+					const auto       now = std::chrono::steady_clock::now();
+					std::scoped_lock sl(g_spellHitLock);
+					if (g_lastSpellHit.size() > 128) {
+						std::erase_if(g_lastSpellHit, [&](const auto& p) { return now - p.second > std::chrono::seconds(5); });
+					}
+					auto& last = g_lastSpellHit[target->GetFormID()];
 					if (now - last < std::chrono::milliseconds(300)) {
 						return RE::BSEventNotifyControl::kContinue;
 					}

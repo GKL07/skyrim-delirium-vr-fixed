@@ -67,37 +67,75 @@ namespace delirium
 		return !AtActiveCap();
 	}
 
-	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, bool a_takeover, bool a_death, bool a_forDeath)
+	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover, bool a_death, bool a_forDeath)
 	{
 		if (vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
 			logger::info("{:08X}: held by HIGGS (or just let go), left alone", a_actor->GetFormID());
-			return nullptr;
-		}
-		if (AtActiveCap() && !FreeCapSlot(a_actor)) {
-			logger::info("{:08X}: active limit ({}) reached, left to Skyrim", a_actor->GetFormID(), maxActive_);
 			return nullptr;
 		}
 		auto* root = a_actor->Get3D(false);
 		if (!root) {
 			return nullptr;
 		}
-		bool expectPlanck = false;
-		if (!a_takeover && !a_death && !a_forDeath && !a_actor->IsInRagdollState() && vrmods::Planck()) {
-			bool nearPlayer = true;
+		const bool checkPlanck = !a_takeover && !a_death && !a_forDeath && !a_actor->IsInRagdollState() && vrmods::Planck();
+		bool       nearPlayer = false;
+		if (checkPlanck) {
+			nearPlayer = true;
 			if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
 				// Require PLANCK's active ragdoll within close VR melee/grab distance (12 m) so nearby upright NPCs
 				// stay 100% locked to VR hands/weapons/hitboxes, while distant archers/enemies (>12 m) still react.
 				nearPlayer = (a_actor->GetPosition() - pc->GetPosition()).Length() * kUnit < 12.0f;
 			}
-			if (nearPlayer) {
-				if (!world::HasBodiesInWorld(a_actor)) {
-					logger::info("{:08X} '{}': upright activation skipped (PLANCK active ragdoll not in Havok world)",
-						a_actor->GetFormID(), a_actor->GetName());
-					return nullptr;
-				}
-				expectPlanck = true;
-			}
 		}
+		auto*              cell = a_actor->GetParentCell();
+		const RE::NiPoint3 pos = a_actor->GetPosition();
+		// CRITICAL: release lock_ BEFORE calling world::HasBodiesInWorld (acquires BSAnimationGraphManager::updateLock
+		// BSSpinLock) and AcquireWorldPatch -> GatherStatic (acquires bhkWorld->worldLock read lock), because Skyrim's
+		// animation/physics threads acquire those locks in the reverse order (prevents AB-BA freeze deadlocks).
+		bool                         hasPlanckBodies = true;
+		std::shared_ptr<WorldPatch>  patch;
+		const bool                   wasLocked = a_engineLock.owns_lock();
+		if (wasLocked) {
+			a_engineLock.unlock();
+		}
+		if (checkPlanck && nearPlayer) {
+			hasPlanckBodies = world::HasBodiesInWorld(a_actor);
+		}
+		if (hasPlanckBodies) {
+			patch = AcquireWorldPatch(cell, pos, nullptr, false);
+		}
+		if (wasLocked) {
+			a_engineLock.lock();
+		}
+		if (checkPlanck && nearPlayer && !hasPlanckBodies) {
+			logger::info("{:08X} '{}': upright activation skipped (PLANCK active ragdoll not in Havok world)",
+				a_actor->GetFormID(), a_actor->GetName());
+			return nullptr;
+		}
+		if (!patch || !patch->world) {
+			logger::error("world: failed to create NmWorld");
+			return nullptr;
+		}
+		// Re-check actor state after re-acquiring lock_ (another thread may have activated or unloaded her)
+		if (auto existing = FindActive(a_actor)) {
+			a_actorLock = std::unique_lock(existing->mtx);
+			if (!existing->released) {
+				return existing;
+			}
+			a_actorLock.unlock();
+		}
+		if (a_actor->IsDisabled()) {
+			return nullptr;
+		}
+		root = a_actor->Get3D(false);
+		if (!root) {
+			return nullptr;
+		}
+		if (AtActiveCap() && !FreeCapSlot(a_actor)) {
+			logger::info("{:08X}: active limit ({}) reached, left to Skyrim", a_actor->GetFormID(), maxActive_);
+			return nullptr;
+		}
+		const bool expectPlanck = checkPlanck && nearPlayer;
 		HookUpdate3D(a_actor);
 		auto act = std::make_shared<Active>();
 		act->formId = a_actor->GetFormID();
@@ -122,12 +160,6 @@ namespace delirium
 		act->com = Node(root, "NPC COM [COM ]");
 		if (!act->com || !act->com->parent) {
 			logger::warn("{:08X}: no NPC COM bone", a_actor->GetFormID());
-			return nullptr;
-		}
-		// Acquire (or reuse) a shared immutable world collision patch for nearby NPCs before building the agent
-		auto patch = AcquireWorldPatch(a_actor->GetParentCell(), a_actor->GetPosition(), nullptr, false);
-		if (!patch || !patch->world) {
-			logger::error("world: failed to create NmWorld");
 			return nullptr;
 		}
 		act->worldPatch = std::move(patch);
@@ -269,8 +301,8 @@ namespace delirium
 	std::shared_ptr<Engine::WorldPatch> Engine::AcquireWorldPatch(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_center, const RE::NiPoint3* a_fixedOrigin,
 		bool a_quiet)
 	{
-		constexpr auto        kPatchTtl = std::chrono::seconds(15);
-		constexpr std::size_t kMaxCachedPatches = 16;
+		constexpr auto        kPatchTtl = std::chrono::seconds(30);
+		constexpr std::size_t kMaxCachedPatches = 24;
 		const auto            now = std::chrono::steady_clock::now();
 		const RE::FormID      cellId = a_cell ? a_cell->GetFormID() : 0;
 
@@ -580,7 +612,7 @@ namespace delirium
 		if (FindActive(a_actor) || IsSkipped(id)) {
 			return;
 		}
-		std::scoped_lock l(lock_);
+		std::unique_lock l(lock_);
 		if (FindActive(a_actor) || IsSkipped(id)) {
 			return;
 		}
@@ -620,7 +652,7 @@ namespace delirium
 			logger::info("{:08X} '{}': died into Skyrim's ragdoll (knock state {}): taking over", id, a_actor->GetName(),
 				static_cast<int>(a_actor->AsActorState()->GetKnockState()));
 			std::unique_lock<std::recursive_mutex> al;
-			if (!Activate(a_actor, al, true, true)) {
+			if (!Activate(a_actor, al, l, true, true)) {
 				MarkSkipped(id);
 				logger::info("{:08X}: dead, left to Skyrim: no Delirium body for this skeleton", id);
 			}
@@ -676,7 +708,7 @@ namespace delirium
 		}
 		logger::info("{:08X} '{}': into Skyrim's ragdoll (knock state {}): taking over", id, a_actor->GetName(), static_cast<int>(ks));
 		std::unique_lock<std::recursive_mutex> al;
-		if (!Activate(a_actor, al, true)) {
+		if (!Activate(a_actor, al, l, true)) {
 			return skip("no Delirium body for this skeleton");
 		}
 	}

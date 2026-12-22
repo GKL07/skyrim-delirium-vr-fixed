@@ -452,7 +452,8 @@ namespace delirium
 				a.keRising = (a.knockQueued && ke > kRunawayKE && a.keLast >= 0.0f && ke > a.keLast * 1.1f) ? a.keRising + 1 : 0;
 				a.keLast = ke;
 				// a body the simulation has lost (seen after a HIGGS drop: head 40 m up, limbs at 500 m/s): let go at once
-				if (std::abs(head[2]) > 15.0f) {
+				// (allow genuine multi-story cliff/bridge drops down to -80 m without false blow-up aborts)
+				if (head[2] > 15.0f || head[2] < -80.0f) {
 					logger::warn("{:08X}: Delirium's body blew up (head {:.0f} m from her origin): Skyrim's ragdoll takes over", a_actor->GetFormID(), head[2]);
 					ReleaseActive(a, "physics blew up");
 					return;

@@ -357,7 +357,7 @@ namespace delirium
 				target = ref->As<RE::Actor>();
 			}
 		}
-		std::scoped_lock l(lock_);
+		std::unique_lock l(lock_);
 		if (a_key == releaseKey_) {
 			for (auto& act : SnapshotActive()) {
 				std::scoped_lock al(act->mtx);
@@ -377,7 +377,7 @@ namespace delirium
 			}
 		}
 		std::unique_lock<std::recursive_mutex> al;
-		if (auto act = Activate(target, al)) {
+		if (auto act = Activate(target, al, l)) {
 			Push(*act, target);
 		}
 	}

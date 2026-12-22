@@ -12,7 +12,7 @@ namespace delirium
 		if (!Eligible(a_target, a_blow.what, !a_blow.shot)) {
 			return;
 		}
-		std::scoped_lock                       l(lock_);
+		std::unique_lock                       l(lock_);
 		std::unique_lock<std::recursive_mutex> al;
 		auto                                   act = FindActive(a_target);
 		if (act) {
@@ -42,7 +42,7 @@ namespace delirium
 					a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kParalysis) <= 0.0f) {
 					UnmarkSkipped(a_target->GetFormID());
 					logger::info("{:08X}: {} while lying in Skyrim's ragdoll (knock state {}): taken back", a_target->GetFormID(), a_blow.what, static_cast<int>(ks));
-					if (auto a2 = Activate(a_target, al, true)) {
+					if (auto a2 = Activate(a_target, al, l, true)) {
 						DownHit(*a2, a_target, a_blow);
 					}
 					return;
@@ -72,7 +72,7 @@ namespace delirium
 					return;
 				}
 			}
-			act = Activate(a_target, al);
+			act = Activate(a_target, al, l);
 			if (!act) {
 				return;
 			}

@@ -66,7 +66,7 @@ namespace delirium
 			if (a_kind == kMagic || !Eligible(a_target, what, true)) {
 				return;
 			}
-			std::scoped_lock l(lock_);
+			std::unique_lock l(lock_);
 			if (auto act = FindActive(a_target)) {
 				std::scoped_lock al(act->mtx);
 				if (!act->released && !act->death) {
@@ -96,7 +96,7 @@ namespace delirium
 			}
 			channelTick_.erase(a_target->GetFormID());
 			std::unique_lock<std::recursive_mutex> al;
-			if (auto act = Activate(a_target, al)) {
+			if (auto act = Activate(a_target, al, l)) {
 				Channel(*act, a_target, a_vel, a_kind);
 			}
 			return;

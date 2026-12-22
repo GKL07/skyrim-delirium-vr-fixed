@@ -364,7 +364,7 @@ namespace delirium
 		bool                                 FreeCapSlot(RE::Actor* a_for);
 		void                                 ClearWorldCache();
 		std::shared_ptr<WorldPatch>          AcquireWorldPatch(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_center, const RE::NiPoint3* a_fixedOrigin, bool a_quiet);
-		std::shared_ptr<Active>              Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, bool a_takeover = false, bool a_death = false, bool a_forDeath = false);
+		std::shared_ptr<Active>              Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover = false, bool a_death = false, bool a_forDeath = false);
 		void TryTakeOver(RE::Actor* a_actor, bool a_dead);  // in Skyrim's ragdoll (or death ragdoll): Delirium takes the body over (or skips it)
 		void ForgetSkip(RE::Actor* a_actor);   // out of Skyrim's ragdoll: may be taken over next time
 		void InheritVelocity(Active& a);

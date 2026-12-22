@@ -218,7 +218,7 @@ namespace delirium
 
 	void Engine::DyingOnFeet(RE::Actor* a_actor)
 	{
-		std::scoped_lock l(lock_);
+		std::unique_lock l(lock_);
 		const auto       it = held_.find(a_actor->GetFormID());
 		if (it == held_.end() || a_actor->IsDead()) {
 			return;
@@ -233,10 +233,12 @@ namespace delirium
 			}
 		}
 		if (!act) {
-			act = Activate(a_actor, al, false, false, true);
+			act = Activate(a_actor, al, l, false, false, true);
 			if (!act) {
 				logger::info("{:08X}: dying on her feet: Delirium can't take her, dies now", a_actor->GetFormID());
-				it->second.at -= std::chrono::seconds(60);
+				if (const auto it2 = held_.find(a_actor->GetFormID()); it2 != held_.end()) {
+					it2->second.at -= std::chrono::seconds(60);
+				}
 				return;
 			}
 		}
@@ -252,7 +254,8 @@ namespace delirium
 		}
 		act->heldDeath = true;
 		// no reaction from a blow (a burn, a fall, the console): the killing blow as a wounded shot, from the killer
-		auto k = it->second.attacker.get();
+		const auto it2 = held_.find(a_actor->GetFormID());
+		auto       k = it2 != held_.end() ? it2->second.attacker.get() : RE::ActorPtr{};
 		StartShot(*act, a_actor, k.get());
 	}
 
@@ -263,7 +266,7 @@ namespace delirium
 		const auto id = a_actor->GetFormID();
 		bool       pin = true;
 		{
-			std::scoped_lock                       l(lock_);
+			std::unique_lock                       l(lock_);
 			std::unique_lock<std::recursive_mutex> al;
 			auto                                   act = FindActive(a_actor);
 			if (act) {
@@ -286,7 +289,7 @@ namespace delirium
 					logger::info("{:08X}: killing blow in a ragdoll, killmove or decapitated: dies at once", id);
 					return false;
 				}
-				act = Activate(a_actor, al, false, false, true);
+				act = Activate(a_actor, al, l, false, false, true);
 				if (!act) {
 					logger::info("{:08X}: killing blow: Delirium can't take her, Skyrim's own death", id);
 					return false;

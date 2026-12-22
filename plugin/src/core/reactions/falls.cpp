@@ -32,7 +32,7 @@ namespace delirium
 		if (FindActive(a_actor) || IsSkipped(id)) {
 			return;
 		}
-		std::scoped_lock l(lock_);
+		std::unique_lock l(lock_);
 		if (FindActive(a_actor) || IsSkipped(id)) {
 			return;
 		}
@@ -44,7 +44,7 @@ namespace delirium
 		// Keep a.knockQueued = false so Delirium drives the full highFall trajectory in LEAD mode until LedgeLanded(a),
 		// matching original VR and SE v3.1 (firing KnockExplosion mid-air kills momentum and snaps out of highFall).
 		std::unique_lock<std::recursive_mutex> al;
-		auto                                   act = Activate(a_actor, al, false, false, true);
+		auto                                   act = Activate(a_actor, al, l, false, false, true);
 		if (!act) {
 			noFallBody_.push_back(id);  // no Delirium body for this skeleton: not tried again
 			return;
