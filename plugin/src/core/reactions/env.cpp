@@ -172,10 +172,12 @@ namespace delirium
 			const float pelvisAbove = pp[2] - underZ;
 			const float downAge = a.age - a.ragdollAge;
 			const bool  slowEnough = hSpeed < 0.65f && std::abs(cv[2]) < 0.50f;
-			const bool  footHooked = downAge >= 0.45f && slowEnough && (maxFootZ > pp[2] + 0.30f) && (pelvisAbove > 0.28f || hd[2] < pp[2] - 0.18f);
-			const bool  suspendedAir = downAge >= 0.45f && slowEnough && (!pHit || pelvisAbove > 0.50f);
+			const bool  footHooked = downAge >= 0.45f && (maxFootZ > pp[2] + 0.30f) && (pelvisAbove > 0.28f || hd[2] < pp[2] - 0.18f);
+			const bool  suspendedAir = downAge >= 0.45f && (!pHit || pelvisAbove > 0.50f);
 			const bool  wasDangling = a.env.dangling;
-			a.env.dangling = (footHooked || suspendedAir) && a.env.danglingFor < dangleHoldMax_;
+			const bool  enterDangle = slowEnough && (footHooked || suspendedAir);
+			const bool  stayDangle = wasDangling && hSpeed < 1.8f && std::abs(cv[2]) < 1.5f && (footHooked || !pHit || pelvisAbove > 0.25f);
+			a.env.dangling = (enterDangle || stayDangle) && a.env.danglingFor < dangleHoldMax_;
 
 			if (a.env.dangling) {
 				if (!wasDangling) {

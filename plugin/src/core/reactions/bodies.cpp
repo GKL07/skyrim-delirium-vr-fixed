@@ -57,6 +57,20 @@ namespace delirium
 			       a->AsActorState()->GetKnockState() == RE::KNOCK_STATE_ENUM::kNormal;
 		}
 
+		// standing OR getting up: eligible to be knocked back by an incoming body strike
+		bool CanBeStruck(RE::Actor* a)
+		{
+			if (a->IsPlayerRef() || a->IsDead() || a->IsDisabled() || !a->Get3D(false)) {
+				return false;
+			}
+			using K = RE::KNOCK_STATE_ENUM;
+			const auto ks = a->AsActorState()->GetKnockState();
+			if (ks == K::kNormal) {
+				return !a->IsInRagdollState();
+			}
+			return ks == K::kGetUp || ks == K::kQueued;
+		}
+
 		// Live body position in game units: for a ragdolled or HIGGS-carried actor, GetPosition() often lags meters
 		// behind the Havok bodies until Skyrim syncs the actor ref, so prefer the live pelvis bone when available.
 		RE::NiPoint3 BodyPos(RE::Actor* a_actor)
@@ -191,11 +205,10 @@ namespace delirium
 		}
 		const bool down = a_actor->IsInRagdollState() && !upright;  // dead on her feet: Skyrim's ragdoll, but Delirium has her up
 		if ((down || upright) && vrMeetStrikes_) {
-			// Check strikes for upright active NPCs, Delirium-active ragdolls, any living ragdoll (including HIGGS-held /
-			// HIGGS-thrown NPCs, where GetLinearVelocity() is zero because the char controller is inactive), and moving
-			// dead corpses (lock-free pelvis delta check so resting corpses still cost zero animation graph locks).
-			bool checkStrikes = upright || !a_actor->IsDead() || (FindActive(a_actor) != nullptr) ||
-			                    vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, 2.5f);
+			// Run Strikes() for upright active NPCs, Delirium-active ragdolls, and HIGGS-held NPCs; for any other
+			// ragdoll (living or dead), do a lock-free pelvis displacement check so resting bodies lying on the ground
+			// cost zero animation-graph locks while thrown/Telekinesis/sliding bodies still strike every frame.
+			bool checkStrikes = upright || (FindActive(a_actor) != nullptr) || vrmods::HiggsHolds(a_actor);
 			if (!checkStrikes && down) {
 				if (auto* root = a_actor->Get3D(false)) {
 					if (auto* pelvis = root->GetObjectByName("NPC Pelvis [Pelv]")) {
@@ -309,7 +322,7 @@ namespace delirium
 		bool          sampled = false;
 		for (const auto& h : world::Added()) {
 			const auto t = h.get();
-			if (!t || t.get() == a_body || !Stands(t.get()) || t->GetPosition().GetDistance(bodyPos) > kNear) {
+			if (!t || t.get() == a_body || !CanBeStruck(t.get()) || t->GetPosition().GetDistance(bodyPos) > kNear) {
 				continue;
 			}
 			if (!a_down && Upright(t.get())) {
@@ -380,25 +393,70 @@ namespace delirium
 
 	void Engine::BodyHit(RE::Actor* a_target, RE::Actor* a_by, const RE::NiPoint3& a_at, const RE::NiPoint3& a_vel)
 	{
-		if (!ready_ || !Eligible(a_target, "body", true) || a_target->IsInRagdollState() ||
-			a_target->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) {
+		if (!ready_ || !Eligible(a_target, "body", true) || !CanBeStruck(a_target)) {
 			return;
 		}
 		const float speed = a_vel.Length();
 		if (speed < 0.1f) {
 			return;
 		}
+		// Flatten excessive downward velocity (common when dropping/throwing bodies from above via Telekinesis or HIGGS):
+		// a pure -Z push just drives the target's feet into the floor instead of knocking their center of mass off balance.
+		V3 dir{ a_vel.x / speed, a_vel.y / speed, a_vel.z / speed };
+		if (dir.z < -0.25f) {
+			float hx = dir.x, hy = dir.y;
+			float hlen = std::sqrt(hx * hx + hy * hy);
+			if (hlen < 0.25f && a_by && a_by != a_target) {
+				const auto sep = a_target->GetPosition() - BodyPos(a_by);
+				const float sl = std::sqrt(sep.x * sep.x + sep.y * sep.y);
+				if (sl > 1e-2f) {
+					hx = sep.x / sl;
+					hy = sep.y / sl;
+					hlen = 1.0f;
+				}
+			}
+			dir.z = -0.10f;
+			if (hlen > 1e-3f) {
+				dir.x = hx;
+				dir.y = hy;
+			}
+			const float dl = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+			if (dl > 1e-3f) {
+				dir = { dir.x / dl, dir.y / dl, dir.z / dl };
+			}
+		}
 		Blow b;
 		b.what = "body";
-		b.type = kBlowBump;
 		b.by = a_by && a_by != a_target ? RE::ActorPtr(a_by) : RE::ActorPtr{};
 		b.at = a_at;
 		b.exact = true;
-		b.dir = { a_vel.x / speed, a_vel.y / speed, a_vel.z / speed };
-		// a limb or a torso at that speed: some 12 kg behind it, no more than a hard shove
-		// (seen: a thrown body arrives at 11 m/s; 25 per m/s knocked her flat every time)
-		b.push = std::min(bodyPush_ * speed, bodyMaxPush_);
-		b.interrupt = b.push >= hybridInterruptPush_;
+		b.dir = dir;
+		if (speed >= 9.5f) {
+			// High-speed thrown body (Telekinesis / HIGGS throw / shout): bowl the target clean off their feet.
+			const float fl = std::sqrt(dir.x * dir.x + dir.y * dir.y);
+			const float flyV = std::clamp(speed * 0.30f, 2.8f, 6.0f);
+			if (fl > 1e-3f) {
+				b.fly = { dir.x / fl * flyV, dir.y / fl * flyV, 0.25f * flyV };
+			}
+			b.type = kBlowStagger;
+			b.stagger = true;
+			b.knocks = true;
+			b.interrupt = true;
+			b.push = std::min(bodyPush_ * 1.6f * speed, std::max(bodyMaxPush_, 240.0f));
+			b.oomph = std::clamp((speed - 6.0f) / 10.0f, 0.5f, 1.0f);
+		} else if (speed >= 5.5f) {
+			// Hard body slam: heavy stagger/shot reaction that reels them back and frequently topples them.
+			b.type = kBlowStagger;
+			b.stagger = true;
+			b.interrupt = true;
+			b.push = std::min(bodyPush_ * 1.4f * speed, std::max(bodyMaxPush_, 220.0f));
+			b.oomph = std::clamp((speed - 4.5f) / 6.0f, 0.25f, 0.85f);
+		} else {
+			// Light/medium bump or telekinesis nudge: natural stumble without instant 0.25s hybridLight snap-back.
+			b.type = kBlowBump;
+			b.push = std::min(bodyPush_ * speed, bodyMaxPush_);
+			b.interrupt = speed >= 3.0f || b.push >= hybridInterruptPush_;
+		}
 		b.note = fmt::format("{:08X}'s body at {:.1f} m/s", a_by ? a_by->GetFormID() : 0, speed);
 		React(a_target, b);
 	}

@@ -223,6 +223,7 @@ namespace delirium
 			// after F7's lead-in. Not the same as sky.linked (we know how the bodies sit on Delirium's parts).
 			bool                               ragdolled{};
 			bool                               takeover{};  // started from Skyrim's own ragdoll (not F7)
+			float                              reknockGrace{};  // age until which kGetUp/kQueued does not auto-release after interrupting get-up
 			// upright: her AI held (no arrows, casts or swings, body/hold.cpp); Skyrim's own stagger when we took her and its time left
 			bool                               holding{}, skyStagger{};
 			float                              skyStaggerLeft{};
@@ -445,7 +446,8 @@ namespace delirium
 		// one of the row's choices (its names among a_names), by their weights (name:weight, 1 if none given); -1 if none
 		static int Choose(const Rule& a_rule, std::initializer_list<std::string_view> a_names);
 		void React(RE::Actor* a_target, const Blow& a_blow);
-		void ReactOn(Active& a, RE::Actor* a_actor, const Blow& a_blow);  // under lock_
+		void InterruptGetUp(RE::Actor* a_target, const Blow& a_blow);      // main thread: re-take an NPC whose get-up was just interrupted
+		void ReactOn(Active& a, RE::Actor* a_actor, const Blow& a_blow);   // under lock_
 		void DownHit(Active& a, RE::Actor* a_actor, const Blow& a_blow);  // a blow on her while she is down (or a corpse); under lock_
 		void StartDying(Active& a, const V3& a_moving, bool a_held = false);  // the killing blow as a shot, then writhe/limp; under lock_
 		struct Held

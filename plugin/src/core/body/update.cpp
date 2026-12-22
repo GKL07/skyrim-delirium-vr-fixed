@@ -409,16 +409,21 @@ namespace delirium
 			}
 			if (collision_) {
 				// Skyrim's collision was gathered around one spot: thrown far (Fus Ro Dah) she would fly through walls
-				// and out of the map past its edge. Past 40% of the patch, acquire a cached/new shared patch around her.
-				// CRITICAL: unlock act->mtx BEFORE GatherStatic acquires bhkWorld->worldLock (read), because
-				// DriveRagdoll acquires act->mtx while Skyrim/PLANCK holds bhkWorld->worldLock (write) — holding
-				// act->mtx across GatherStatic causes an AB-BA freeze/deadlock!
+				// and out of the map past its edge. In TorqueMode (NM_MODE_FOLLOW), Skyrim's own Havok ragdoll already
+				// handles 100% of static world collisions — Delirium's local patch is only used for env raycasts once
+				// slow/settled, so skip expensive GatherStatic world-lock stalls while flung by Telekinesis or tumbling fast.
 				float cp[3]{}, cv[3]{};
 				dl.nm_agent_get_com(a.agent, cp, cv);
 				const RE::NiPoint3 at = a.origin + RE::NiPoint3(cp[0], cp[1], cp[2]) / kUnit;
 				const float        dx = at.x - a.colCenter.x, dy = at.y - a.colCenter.y;
-				if (std::isfinite(at.x + at.y + at.z) &&
-					(dx * dx + dy * dy > 0.16f * colRadius_ * colRadius_ || std::abs(at.z - a.colCenter.z) > 0.4f * colHeight_)) {
+				const bool         inTorque = TorqueMode(a);
+				const float        speedSq = cv[0] * cv[0] + cv[1] * cv[1] + cv[2] * cv[2];
+				const float        radFrac = inTorque ? 0.85f : 0.60f;
+				const float        vertFrac = inTorque ? 0.75f : 0.50f;
+				const bool         needRegather = (!inTorque || speedSq < 6.25f) &&
+				                                  (dx * dx + dy * dy > radFrac * radFrac * colRadius_ * colRadius_ ||
+				                                   std::abs(at.z - a.colCenter.z) > vertFrac * colHeight_);
+				if (std::isfinite(at.x + at.y + at.z) && needRegather) {
 					const RE::NiPoint3 fixedOrigin = a.origin;
 					auto*              cell = a_actor->GetParentCell();
 					al.unlock();
@@ -1006,7 +1011,7 @@ namespace delirium
 				ReleaseActive(a, "not in Skyrim's ragdoll state for 3 s");
 				return;
 			}
-			if (a.ragdolled) {
+			if (a.ragdolled && a.age >= a.reknockGrace) {
 				const auto ks = a_actor->AsActorState()->GetKnockState();
 				if (ks == RE::KNOCK_STATE_ENUM::kQueued || ks == RE::KNOCK_STATE_ENUM::kGetUp) {
 					ReleaseActive(a, "Skyrim started its get-up");

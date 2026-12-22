@@ -30,16 +30,43 @@ namespace delirium
 			if (!a_blow.canStart) {
 				return;  // Skyrim's own hit reaction plays
 			}
-			if (a_target->IsInRagdollState()) {
+			const auto ks = a_target->AsActorState()->GetKnockState();
+			const bool gettingUp = ks == RE::KNOCK_STATE_ENUM::kQueued || ks == RE::KNOCK_STATE_ENUM::kGetUp;
+			if (a_target->IsInRagdollState() || gettingUp) {
 				using K = RE::KNOCK_STATE_ENUM;
-				const auto ks = a_target->AsActorState()->GetKnockState();
-				bool       letGo = false;
+				const bool notParalyzed = a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kParalysis) <= 0.0f;
+				if (gettingUp && !a_target->IsDead() && notParalyzed && !vrmods::HiggsHolds(a_target) &&
+					(a_blow.push >= 18.0f || a_blow.knocks ||
+						(a_blow.fly.x * a_blow.fly.x + a_blow.fly.y * a_blow.fly.y + a_blow.fly.z * a_blow.fly.z) > 0.01f)) {
+					UnmarkSkipped(a_target->GetFormID());
+					logger::info("{:08X}: {} while getting up (knock state {}): interrupting get-up back into Delirium",
+						a_target->GetFormID(), a_blow.what, static_cast<int>(ks));
+					Blow            blowCopy = a_blow;
+					RE::ActorHandle byH = a_blow.by ? a_blow.by->CreateRefHandle() : RE::ActorHandle{};
+					blowCopy.by.reset();
+					const RE::NiPoint3 lean(a_blow.dir.x, a_blow.dir.y, 0.0f);
+					g_tasks->AddTask([h = a_target->CreateRefHandle(), byH, blowCopy, lean]() mutable {
+						auto act = h.get();
+						if (!act || !act->Get3D(false) || act->IsDisabled() || act->IsDead() || vrmods::HiggsHolds(act.get())) {
+							return;
+						}
+						blowCopy.by = byH.get();
+						const auto ksNow = act->AsActorState()->GetKnockState();
+						if (ksNow == K::kQueued || ksNow == K::kGetUp) {
+							if (auto* proc = act->GetActorRuntimeData().currentProcess) {
+								proc->KnockExplosion(act.get(), KnockSource(act.get(), lean), 0.0f);
+							}
+						}
+						Engine::Get().InterruptGetUp(act.get(), blowCopy);
+					});
+					return;
+				}
+				bool letGo = false;
 				{
 					std::scoped_lock sl(skipLock_);
 					letGo = releasedAt_.contains(a_target->GetFormID());
 				}
-				if (letGo && !a_target->IsDead() && ks != K::kNormal && ks != K::kQueued && ks != K::kGetUp &&
-					a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kParalysis) <= 0.0f) {
+				if (letGo && !a_target->IsDead() && ks != K::kNormal && !gettingUp && notParalyzed) {
 					UnmarkSkipped(a_target->GetFormID());
 					logger::info("{:08X}: {} while lying in Skyrim's ragdoll (knock state {}): taken back", a_target->GetFormID(), a_blow.what, static_cast<int>(ks));
 					if (auto a2 = Activate(a_target, al, l, true)) {
@@ -50,7 +77,7 @@ namespace delirium
 				if (a_blow.shot) {
 					logger::info("{}: skipped {:08X} (in Skyrim's own ragdoll, knock state {})", a_blow.what, a_target->GetFormID(), static_cast<int>(ks));
 				}
-				return;  // Skyrim's own ragdoll, not ours (its get-up, paralysis)
+				return;  // Skyrim's own ragdoll, not ours (paralysis)
 			}
 			if (a_blow.startChance < 1.0f && !Dying(a_target)) {
 				if (Rand(0.0f, 1.0f) >= a_blow.startChance) {
@@ -78,6 +105,38 @@ namespace delirium
 			}
 		}
 		ReactOn(*act, a_target, a_blow);
+	}
+
+	void Engine::InterruptGetUp(RE::Actor* a_target, const Blow& a_blow)
+	{
+		if (!ready_ || !a_target || a_target->IsDead() || a_target->IsDisabled() || !a_target->Get3D(false)) {
+			return;
+		}
+		// If she finished standing up before this task ran, handle as a normal standing blow.
+		const auto ks = a_target->AsActorState()->GetKnockState();
+		if (!a_target->IsInRagdollState() && ks == RE::KNOCK_STATE_ENUM::kNormal) {
+			React(a_target, a_blow);
+			return;
+		}
+		std::unique_lock                       l(lock_);
+		std::unique_lock<std::recursive_mutex> al;
+		auto                                   act = FindActive(a_target);
+		if (act) {
+			al = std::unique_lock(act->mtx);
+			if (act->released) {
+				al.unlock();
+				act.reset();
+			}
+		}
+		if (!act) {
+			UnmarkSkipped(a_target->GetFormID());
+			act = Activate(a_target, al, l, true);
+			if (!act) {
+				return;
+			}
+		}
+		act->reknockGrace = std::max(act->reknockGrace, act->age + 0.35f);
+		DownHit(*act, a_target, a_blow);
 	}
 
 	void Engine::ReactOn(Active& a, RE::Actor* a_actor, const Blow& b)
