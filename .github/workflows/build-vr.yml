@@ -100,7 +100,9 @@ jobs:
           Copy-Item "plugin/data/Presets/*.ini" $presetsDir -Force
 
           New-Item -ItemType Directory -Force -Path "dist/out" | Out-Null
-          if ($env:GITHUB_REF -like "refs/tags/v*") {
+          if ($env:GITHUB_REF -eq "refs/tags/v2.1.1-vr1.3-beta1-a-eh") {
+            $zipName = "Delirium-VR-Fixed-v1.3-Beta1-MO2-A-EH.zip"
+          } elseif ($env:GITHUB_REF -like "refs/tags/v*") {
             $zipName = "Delirium-VR-Fixed-MO2.zip"
           } else {
             $zipName = "Delirium-VR-Fixed-v1.3-Beta1-MO2.zip"
@@ -122,3 +124,6 @@ jobs:
         with:
           files: dist/out/*.zip
           generate_release_notes: true
+          # Inspect the beta package before publishing. Keep the stable release as Latest.
+          draft: ${{ github.ref_name == 'v2.1.1-vr1.3-beta1-a-eh' }}
+          prerelease: ${{ github.ref_name == 'v2.1.1-vr1.3-beta1-a-eh' }}
