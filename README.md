@@ -29,12 +29,18 @@ nothing to do with this port.
 
 ## Works with
 
-- **HIGGS** (tested 1.10.10): grab an NPC and Delirium lets go, so the body follows your hand (limp while held, that's
-  intended). Drop or throw it and Delirium takes over again.
+- **HIGGS** supplies the physical grip. A-EH Beta 3 lets PLANCK and your other mods decide when a tug causes a
+  knockdown. Eligible NPCs reach for the held area and try to plant their feet. See [the grip notes](PORT-NOTES.md#what-to-try-in-vr).
 - **PLANCK** (tested 0.8.2): PLANCK melee hits reach Delirium, PLANCK's hand shove plays as a Delirium stagger.
 - Community Shaders.
 
-## What was tested
+## A-EH Beta 3 settings
+
+Keep `bTakeOver=1` and `bGripReactions=1` in `[Ragdoll]` for held reactions with HIGGS and PLANCK.
+`bGripReactions=0` leaves the entire hold to your existing mods. Beta 2's `bGrabToLift` is ignored.
+The Beta 3 grip changes have standalone SDK checks and still need testing in Skyrim VR.
+
+## Original port testing
 
 Melee, fire/frost/shock spells, explosions, crossbow, Fus Ro Dah, staggers and pushes, PLANCK shoves, kills and dying
 on the feet, HIGGS grab/drop/throw. Frame rate felt fine, but I'm playing on a relatively beefy setup.

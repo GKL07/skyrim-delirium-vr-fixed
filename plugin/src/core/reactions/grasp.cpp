@@ -94,6 +94,9 @@ namespace delirium
 			}
 			g.contacts = contacts;
 		} else {
+			if (!g.recovering && actor->IsInRagdollState() && vrmods::HiggsHeldRecently(actor, kAfterHiggs)) {
+				RestoreOriginalMass(actor);  // HIGGS may have cached inertia from an earlier Delirium takeover
+			}
 			const auto knock = actor->AsActorState()->GetKnockState();
 			if (knock == RE::KNOCK_STATE_ENUM::kQueued || knock == RE::KNOCK_STATE_ENUM::kGetUp) {
 				return false;
@@ -126,19 +129,11 @@ namespace delirium
 			return false;
 		}
 		const V3 comVelocity{ cv[0], cv[1], cv[2] };
-		const V3 lead = grasp::Limit({ cp[0] - p[0].x + cv[0] * 0.16f, cp[1] - p[0].y + cv[1] * 0.16f, 0 }, 0.17f * scale);
-		const V3 left = grasp::Unit({ frame.left.x, frame.left.y, 0 }, { -1, 0, 0 });
-		const V3 front{ left.y, -left.x, 0 };
-		bool reachable[2]{}, supported = false;
-		V3 ankle[2]{};
-		for (int side = 0; side < 2; ++side) {
-			const int hip = 1 + side * 3;
-			if (!g.contacts.Free(hip) || !upright || !a.worldPatch->hasGround) {
-				continue;
-			}
-			// Probe under the intended foot and the existing foot separately. A target
-			// across a gap can invite a step, but only a loaded foot permits a set-down.
-			auto floor = [&](V3 at, float& height) {
+		const auto feet = grasp::ProbeFeet(p, frame, g.contacts, scale, { cp[0], cp[1], cp[2] }, comVelocity, upright,
+			[&](V3 at, float& height) {
+				if (!a.worldPatch->hasGround) {
+					return false;  // synthetic fallback floors are never evidence of support
+				}
 				const float from[]{ at.x, at.y, p[0].z + 0.10f * scale }, down[]{ 0.0f, 0.0f, -1.0f };
 				float d{}, normal[3]{};
 				if (dl.nm_world_raycast(a.world, from, down, 1.55f * scale, &d, normal) <= 0 || normal[2] < 0.60f) {
@@ -146,24 +141,9 @@ namespace delirium
 				}
 				height = from[2] - d;
 				return true;
-			};
-			const V3 foot = p[hip + 2];
-			const float length = grasp::Length(Sub(p[hip], p[hip + 1])) + grasp::Length(Sub(p[hip + 1], foot));
-			ankle[side] = Add(Add(p[0], lead), Scl(left, (side == 0 ? 0.155f : -0.155f) * scale));
-			float ground{};
-			if (floor(ankle[side], ground)) {
-				ankle[side].z = ground + 0.095f * scale;
-				reachable[side] = p[hip].z > ground + 0.42f * scale &&
-					grasp::Length(Sub(ankle[side], p[hip])) < length + 0.24f * scale;
-			}
-			if (floor(foot, ground) && p[hip].z > ground + 0.56f * scale &&
-			    std::abs(foot.z - ground - 0.095f * scale) < 0.105f * scale &&
-			    std::hypot(cp[0] - foot.x, cp[1] - foot.y) < 0.38f * scale) {
-				supported = true;
-			}
-		}
+			});
 		const bool wasRecovering = g.recovering;
-		if (!g.Update(dt, holding, upright, supported || reachable[0] || reachable[1], supported, comVelocity)) {
+		if (!g.Update(dt, holding, upright, feet.NearGround(), feet.supported, comVelocity, actor->IsInRagdollState())) {
 			return false;
 		}
 		if (g.recovering && !wasRecovering) {
@@ -171,12 +151,12 @@ namespace delirium
 		}
 		g.pose = rot;
 		g.Reach(p, rot, frame, scale);
-		const float settle = g.recovering ? std::clamp((0.70f - g.recoveryAge) / 0.24f, 0.0f, 1.0f) : 1.0f;
+		const float settle = g.recovering ? std::clamp((g.recoveryLimit - g.recoveryAge) / 0.24f, 0.0f, 1.0f) : 1.0f;
 		const float legs = g.support * settle;
 		for (int side = 0; side < 2; ++side) {
-			if (reachable[side]) {
+			if (feet.reachable[side]) {
 				const int hip = 1 + side * 3;
-				g.Limb(p, rot, hip, ankle[side], front, legs * (supported ? 0.55f : 0.85f));
+				g.Limb(p, rot, hip, feet.ankle[side], feet.front, legs * (feet.supported ? 0.55f : 0.85f));
 			}
 		}
 		// Keep chest muscles active when a limb is being pulled. Never turn a gripped torso.
@@ -216,7 +196,7 @@ namespace delirium
 	void Engine::DriveGrip(Active& a, RE::Actor* actor, RE::hkbRagdollDriver* driver, float delta, void* output)
 	{
 		const auto& g = a.grasp;
-		if (!g.ready || !driver || !driver->ragdoll || !Same3D(a, actor) || a.dfDismembered.load() || a.severed || actor->IsDead()) {
+		if (!g.ready || !driver || !driver->ragdoll || actor->Get3D(false) != a.root.get() || a.dfDismembered.load() || a.severed || actor->IsDead()) {
 			return;
 		}
 		// Stop even between two physics substeps if a hand has joined, moved or let go.

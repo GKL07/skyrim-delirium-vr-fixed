@@ -78,7 +78,14 @@ jobs:
       - name: Build SkyrimDelirium.dll and SkyrimDeliriumCore.dll
         working-directory: plugin
         run: |
-          cmake --build build/vr-Release --target SkyrimDelirium SkyrimDeliriumCore -- -k 0
+          cmake --build build/vr-Release --target SkyrimDelirium SkyrimDeliriumCore -- -k 0 2>&1 |
+            ForEach-Object {
+              Write-Host $_
+              if ($_ -match '(fatal )?error (C|LNK)\d+:') {
+                Write-Host "::error::$_"
+              }
+            }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package MO2-ready zip
         run: |

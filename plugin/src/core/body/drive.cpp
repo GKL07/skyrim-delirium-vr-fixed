@@ -714,7 +714,7 @@ namespace delirium
 
 		const float w = std::clamp(a.blend * a.limbBlend, 0.0f, 1.0f);
 
-		// 1. Rotate and position NPC COM [COM ] (ragdoll root body 0 in animationToRagdollSkeletonMapper!) so
+		// 1. Match the ragdoll root (NPC COM) to Delirium's pelvis for normal upright reactions.
 		// During a grip PLANCK and HIGGS retain the root and all translations.
 		if (!a.grasp.active) {
 			float p[3]{}, q[4]{};

@@ -598,7 +598,7 @@ namespace delirium
 					}
 				});
 			}
-			if (act->IsInRagdollState() && (!a.grasp.active || (a.grasp.recovering && a.grasp.recoveryAge >= 0.70f))) {
+			if (act->IsInRagdollState() && (!a.grasp.active || (a.grasp.recovering && a.grasp.recoveryAge >= a.grasp.recoveryLimit))) {
 				std::scoped_lock sl(skipLock_);
 				releasedAt_[act->GetFormID()] = std::chrono::steady_clock::now();
 				skip_.insert(act->GetFormID());  // still in Skyrim's ragdoll (its get-up, or F2): not taken over again

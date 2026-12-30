@@ -93,17 +93,56 @@ namespace delirium::grasp
 		}
 	};
 
+	struct Footing
+	{
+		V3 ankle[2]{}, front{};
+		bool reachable[2]{}, supported{};
+		bool NearGround() const { return supported || reachable[0] || reachable[1]; }
+	};
+
+	template <class Floor>
+	Footing ProbeFeet(const Bones& p, const Frame& frame, Contacts contacts, float scale, V3 com, V3 velocity, bool upright, Floor floor)
+	{
+		const V3 lead = Limit({ com.x - p[0].x + velocity.x * 0.16f, com.y - p[0].y + velocity.y * 0.16f, 0 }, 0.17f * scale);
+		const V3 left = Unit({ frame.left.x, frame.left.y, 0 }, { -1, 0, 0 });
+		Footing result;
+		result.front = { left.y, -left.x, 0 };
+		for (int side = 0; side < 2; ++side) {
+			const int hip = 1 + side * 3;
+			if (!contacts.Free(hip) || !upright) {
+				continue;
+			}
+			// Probe under the intended foot and the existing foot separately. A target
+			// across a gap can invite a step, but only a loaded foot permits a set-down.
+			const V3 foot = p[hip + 2];
+			const float length = Length(Sub(p[hip], p[hip + 1])) + Length(Sub(p[hip + 1], foot));
+			result.ankle[side] = Add(Add(p[0], lead), Scl(left, (side == 0 ? 0.155f : -0.155f) * scale));
+			float ground{};
+			if (floor(result.ankle[side], ground)) {
+				result.ankle[side].z = ground + 0.095f * scale;
+				result.reachable[side] = p[hip].z > ground + 0.42f * scale &&
+					Length(Sub(result.ankle[side], p[hip])) < length + 0.24f * scale;
+			}
+			if (floor(foot, ground) && p[hip].z > ground + 0.56f * scale &&
+			    std::abs(foot.z - ground - 0.095f * scale) < 0.105f * scale &&
+			    std::hypot(com.x - foot.x, com.y - foot.y) < 0.38f * scale) {
+				result.supported = true;
+			}
+		}
+		return result;
+	}
+
 	struct State
 	{
 		bool active{}, ready{}, recovering{};
 		Contacts contacts;
-		float fade{}, support{}, recoveryAge{}, planted{};
+		float fade{}, support{}, recoveryAge{}, recoveryLimit{}, planted{};
 		std::array<float, 21> weight{};
 		std::array<Q, 21> pose{};  // desired Delirium part orientations, world
 
 		// Smooth near-ground extension. Require a real, walkable surface and an upright
 		// trunk for a set-down. Hanging over a ledge must never act like a planted foot.
-		bool Update(float dt, bool held, bool upright, bool nearGround, bool supported, V3 velocity)
+		bool Update(float dt, bool held, bool upright, bool nearGround, bool supported, V3 velocity, bool ragdoll = false)
 		{
 			const float horizontal = std::hypot(velocity.x, velocity.y);
 			const bool quiet = horizontal < 0.95f && std::abs(velocity.z) < 0.85f;
@@ -120,10 +159,13 @@ namespace delirium::grasp
 					return false;
 				}
 				recovering = true;
+				// A tugged actor needs leg support until Skyrim starts its get-up.
+				// The upright path hands back to PLANCK sooner.
+				recoveryLimit = ragdoll ? 3.0f : 0.70f;
 			}
 			recoveryAge += dt;
 			fade *= std::exp(-dt / 0.10f);
-			return upright && nearGround && horizontal < 1.65f && std::abs(velocity.z) < 1.6f && recoveryAge < 0.70f;
+			return upright && nearGround && horizontal < 1.65f && std::abs(velocity.z) < 1.6f && recoveryAge < recoveryLimit;
 		}
 
 		void Limb(const Bones& p, const std::array<Q, 21>& rot, int first, V3 goal, V3 pole, float blend)
