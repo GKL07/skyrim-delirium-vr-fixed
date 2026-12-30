@@ -57,3 +57,13 @@ iCoreTakeOver, iCoreFall).
 
 Live commands: write lines to `Documents\My Games\Skyrim VR\SKSE\SkyrimDelirium.cmd` (`near`, `push <id> [N s]`,
 `fus <id> [force]`, `higgs`, `status`, `release`, `reload`). Logs: `SkyrimDelirium.log`, `SkyrimDeliriumCore.log`.
+
+## A-EH physics beta
+
+Install the complete MO2 archive in its own mod slot and disable the previous Delirium package. Keep the host, core and physics DLLs together. This build uses the physics SDK's capsule query and indexed impulses. Existing INI keys still work.
+
+- A standing hit divides one impulse between local recoil, optional head and pelvis motion, and whole-body movement. A strike to a hand has less leverage than before. Hits to the legs no longer trigger a separate head impulse.
+- Bumps use relative approach speed with limited sideways drag. Compare a straight sprint into an NPC with running past a shoulder.
+- An estimate of where the moving center of mass will land relative to the feet changes how much each leg yields. Animation recovery starts from the current pose weights. Compare light hits during an attack with a heavy hit from the side, then repeat at low stamina.
+
+For the offline comparison, build the Linux SDK with `cargo build --release --locked -p delirium-sdk` in GKL07/delirium-physics (skyrim branch, tested at 8c20a68). From this repository run `DELIRIUM_DIR=/path/to/delirium-physics tools/check-response.sh`. The check needs a C++23 compiler and the SDK shared library. It exercises impulse and stance calculations and compares peak hit-part speeds over the first 100 ms of matched, upright balance trials. It does not run Skyrim's animation graph or Havok. In VR, also check PLANCK melee, HIGGS grab/release, stairs and get-up interruptions on a test save.

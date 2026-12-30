@@ -187,7 +187,7 @@ namespace delirium
 			B("Bump", "bReplace", bumps_, true, Reactions, P, "Bumps",
 				"Running into an NPC (sprinting, fast): Delirium plays their stumble (the stand.bump row) in place of Skyrim's. "
 				"They still step out of the way and say their line"),
-			F("Bump", "fPush", bumpPush_, 50.0, Min(0.0), Strength, P, "Bump push", "Push when you run into an NPC, N s, along your run"),
+			F("Bump", "fPush", bumpPush_, 50.0, Min(0.0), Strength, P, "Bump push", "Reference impulse in N s for a direct bump at 4 m/s, scaled by closing speed and angle"),
 			F("Bump", "fRepeatAfter", bumpRepeat_, 1.0, Min(0.0), Timing, P | D, "Bump again after",
 				"Skyrim bumps every frame you touch: one push per run-in, and a new one only after this many seconds without contact"),
 
@@ -222,7 +222,7 @@ namespace delirium
 			F("Melee", "fFlinchBelow", flinchBelow_, 55.0, Min(0.0), Strength, P | D, "Flinch below", "Blows pushing less than this flinch, harder ones step, N s (the 'light' rows)"),
 			Pair(F("Melee", "fOomphFrom", meleeOomphFrom_, 1.3, Min(0.0), Strength, P | D, "Heavy blow from", "A blow this many times a plain one's push starts to be heavy (oomph 0)"), "Heavy blow: starts / full"),
 			F("Melee", "fOomphTo", meleeOomphTo_, 4.0, AtLeast(meleeOomphFrom_, 0.1f), Strength, P | D, "Heavy blow full", "At this many times it is fully heavy (oomph 1)"),
-			F("Melee", "fHeadWhip", headWhip_, 0.2, Min(0.0), Strength, P | D, "Head whip", "Share of a heavy blow's push at the head too (the head snaps)"),
+			F("Melee", "fHeadWhip", headWhip_, 0.2, Min(0.0), Strength, P | D, "Head whip", "Fraction of a heavy upper-body hit redirected to the head, capped at 16 N s"),
 			F("Melee", "fMaxPush", meleeMaxPush_, 160.0, Min(0.0), Strength, P, "Blow push at most",
 				"A blow pushes at most this, N s (past it the stagger and fall carry it: one big shove looks limp)"),
 

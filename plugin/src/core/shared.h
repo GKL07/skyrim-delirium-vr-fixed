@@ -44,7 +44,7 @@ namespace delirium
 #define DL_FNS(X)                                                                                           \
 	X(nm_last_error) X(nm_init) X(nm_world_create) X(nm_world_destroy) X(nm_world_add_floor) X(nm_build_load) \
 	X(nm_agent_create) X(nm_agent_destroy) X(nm_agent_step) X(nm_agent_set_mode) X(nm_agent_get_part_transform) X(nm_agent_get_part_velocity) \
-	X(nm_agent_set_part_state) X(nm_agent_get_kinetic_energy) X(nm_agent_apply_push) X(nm_agent_add_velocity) X(nm_msg_begin)           \
+	X(nm_agent_set_part_state) X(nm_agent_get_kinetic_energy) X(nm_agent_apply_push) X(nm_agent_apply_impulse) X(nm_agent_nearest_part) X(nm_agent_add_velocity) X(nm_msg_begin)           \
 	X(nm_msg_set_bool) X(nm_msg_set_int) X(nm_msg_set_float) X(nm_msg_set_string) X(nm_msg_set_vec3) X(nm_msg_send) X(nm_agent_is_balancing) X(nm_agent_has_fallen) X(nm_agent_set_zero_pose) \
 	X(nm_build_scale) X(nm_build_destroy) X(nm_world_add_mesh) X(nm_world_raycast) X(nm_world_triangle_count) X(nm_agent_get_com) X(nm_agent_task_shot) X(nm_agent_task_balance) X(nm_agent_task_flinch) \
 	X(nm_agent_get_part_drives) X(nm_build_part_info) X(nm_agent_get_joint_accels) X(nm_agent_get_part_ext_torques) X(nm_agent_get_joint) \

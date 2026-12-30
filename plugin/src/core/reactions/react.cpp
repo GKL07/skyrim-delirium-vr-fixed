@@ -1,5 +1,6 @@
 // What a blow does to her: on her feet, thrown, down; channels, the elements, Skyrim's own knock.
 #include "shared.h"
+#include "impact.h"
 
 namespace delirium
 {
@@ -179,11 +180,12 @@ namespace delirium
 				a.hybridHoldCombat = true;
 				a.hybridLight = false;
 			}
-			if (b.push > 0.0f) {
-				const float added = AddPush(a, at, b.dir, b.push);
+			const float target = b.melee ? b.staggerTarget : b.push;
+			if (target > 0.0f) {
+				const float added = AddPush(a, at, b.dir, target, part);
 				a.hybridImpulse += added;
 				logger::info("{:08X}: {} with the reaction just started: push {:.0f} N s added (wanted {:.0f}; {})", a_actor->GetFormID(), b.what, added,
-					b.push, b.note);
+					target, b.note);
 			}
 			return;
 		}
@@ -293,16 +295,12 @@ namespace delirium
 			 b.melee   ? std::min(b.push, meleeMaxPush_) :
 			 b.shot    ? std::min(b.push, hitMaxPush_) :
 						 b.push);
+		float headShare = 0.0f;
 		if (r >= 0 && asShot && b.oomph > 0.0f) {
 			// a heavy hit: the head snaps with it, she stumbles back along it on the shot task's own steps
 			if (rule.Has("headsnap")) {
-				float hp[3]{}, hq[4]{};
-				dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
 				const float arrowScale = (b.type == kBlowArrow) ? 0.45f : 1.0f;
-				const float w = headWhip_ * want * (0.5f + b.oomph) * rule.Value("headsnap", 1.0f) * arrowScale;
-				const float imp[3]{ w * b.dir.x, w * b.dir.y, w * b.dir.z };
-				dl.nm_agent_apply_push(a.agent, hp, imp);
-				how += fmt::format(", head snaps {:.0f} N s", w);
+				headShare = headWhip_ * (0.5f + b.oomph) * rule.Value("headsnap", 1.0f) * arrowScale;
 			}
 			// if she goes down anyway: on the ground for a while (a blow, half as long)
 			a.writheFor = std::max(a.writheFor, (b.melee ? 0.5f : 1.0f) * (writheTime_ + writheAdd_ * b.oomph));
@@ -314,7 +312,7 @@ namespace delirium
 		if (r < 0) {
 			logger::error("  {} task: {}", how, LastError());
 		}
-		const float push = AddPush(a, at, b.dir, want, pelvisShare_);
+		const float push = AddPush(a, at, b.dir, want, part, headShare);
 		{
 			float hp[3]{}, hq[4]{};
 			dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
@@ -339,7 +337,7 @@ namespace delirium
 		}
 		how = fmt::format("[{}: {}] ", key, rule.text) + how;
 		Overlays(a, V3{ b.dir.x, b.dir.y, 0.0f });
-		const bool freshChain = a.sincePush >= 0.35f;
+		const bool freshChain = a.hybridHitPart < 0 || a.sincePush >= 0.35f;
 		a.hybridImpulse = freshChain ? push : std::max(a.hybridImpulse, push);
 		a.hybridHitPart = part;
 		a.hybridLight = !b.interrupt && ((b.type == kBlowBump) || (rule.base == "flinch") || (push < hybridInterruptPush_));
@@ -672,9 +670,8 @@ namespace delirium
 		a.blendingOut = false;
 	}
 
-	float Engine::AddPush(Active& a, const float* a_at, const V3& a_dir, float a_push, float a_pelvis)
+	float Engine::AddPush(Active& a, const float* a_at, const V3& a_dir, float a_push, int a_part, float a_headShare)
 	{
-		// a_pelvis: that share goes to the pelvis, so the whole body is driven back into catch steps instead of folding
 		float push = a_push;
 		if (a.age - a.lastPushAt < 0.3f) {
 			push = std::max(0.0f, a_push - a.lastPush);  // the same blow seen twice (hit + stagger): the stronger one counts
@@ -683,16 +680,12 @@ namespace delirium
 			a.lastPush = a_push;
 			a.lastPushAt = a.age;
 		}
-		if (push > 0.0f) {
-			const float k = 1.0f - a_pelvis;
-			const float imp[3]{ k * push * a_dir.x, k * push * a_dir.y, k * push * a_dir.z };
+		if (push > 0.0f && a_part >= 0) {
+			const float dir[3]{ a_dir.x, a_dir.y, a_dir.z };
+			impact::Apply(dl, a.agent, a.partMass, a_part, a_at, dir, push, pelvisShare_, a_headShare);
+		} else if (push > 0.0f) {
+			const float imp[3]{ push * a_dir.x, push * a_dir.y, push * a_dir.z };
 			dl.nm_agent_apply_push(a.agent, a_at, imp);
-			if (a_pelvis > 0.0f) {
-				float pp[3]{}, pq[4]{};
-				dl.nm_agent_get_part_transform(a.agent, 0, pp, pq);
-				const float ip[3]{ a_pelvis * push * a_dir.x, a_pelvis * push * a_dir.y, a_pelvis * push * a_dir.z };
-				dl.nm_agent_apply_push(a.agent, pp, ip);
-			}
 		}
 		return push;
 	}
@@ -823,36 +816,9 @@ namespace delirium
 
 	int Engine::NearestPart(const Active& a, const float* a_at) const
 	{
-		// distance to each part's bone: from the part to its children (a hand or the head: the part itself)
-		std::array<V3, 21> p;
-		for (int i = 0; i < 21; ++i) {
-			float t[3]{}, q[4]{};
-			dl.nm_agent_get_part_transform(a.agent, i, t, q);
-			p[static_cast<std::size_t>(i)] = { t[0], t[1], t[2] };
-		}
-		const V3 x{ a_at[0], a_at[1], a_at[2] };
-		auto     seg = [&](const V3& s, const V3& e) {
-            const V3    d = Sub(e, s), w = Sub(x, s);
-            const float dd = d.x * d.x + d.y * d.y + d.z * d.z;
-            const float t = dd > 1e-8f ? std::clamp((w.x * d.x + w.y * d.y + w.z * d.z) / dd, 0.0f, 1.0f) : 0.0f;
-            const V3    c = Sub(x, Add(s, Scl(d, t)));
-            return c.x * c.x + c.y * c.y + c.z * c.z;
-		};
-		int   best = 0;
-		float bestD = std::numeric_limits<float>::max();
-		for (std::size_t i = 0; i < 21; ++i) {
-			float di = seg(p[i], p[i]);
-			for (std::size_t c = 1; c < 21; ++c) {
-				if (kParent[c] == static_cast<int>(i)) {
-					di = std::min(di, seg(p[i], p[c]));
-				}
-			}
-			if (di < bestD) {
-				bestD = di;
-				best = static_cast<int>(i);
-			}
-		}
-		return best;
+		// Use the same collision capsules as Delirium, including the hands and feet.
+		const int part = dl.nm_agent_nearest_part(a.agent, a_at);
+		return part >= 0 && part < 21 ? part : kChest;
 	}
 
 	void Engine::Knocked(Active& a, const V3& a_vel)

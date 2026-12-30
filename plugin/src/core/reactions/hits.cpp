@@ -1,6 +1,7 @@
 // Hits come in: arrows and spells (OnHit), weapons and explosions (OnHitData, Blast), staggers. Who is
 // eligible, the chance a hit brings her into Delirium, how hard it pushes.
 #include "shared.h"
+#include "impact.h"
 
 namespace delirium
 {
@@ -462,7 +463,10 @@ namespace delirium
 			std::chrono::duration<float>(std::chrono::steady_clock::now() - last.when).count() < 0.25f) {
 			b.join = true;
 			b.damage = 0.0f;
-			b.push = std::max(0.0f, b.push - last.reactedPush);
+			// Standing AddPush already subtracts the impulse applied in this window.
+			// DownHit's Havok queue takes only the difference.
+			b.staggerTarget = std::min(b.push, staggerMaxPush_);
+			b.push = std::max(0.0f, b.staggerTarget - last.reactedPush);
 		}
 		b.note += fmt::format("magnitude {:.2f}, {}, {:.0f} damage x{:.2f}, oomph {:.2f}", a_magnitude, why, hit ? last.damage : 0.0f, scale, b.oomph);
 		React(a_target, b);
@@ -500,35 +504,37 @@ namespace delirium
 
 	void Engine::Bump(RE::Actor* a_target, RE::Actor* a_bumper)
 	{
-		// along the bumper's run (flat), else away from them, else back
-		RE::NiPoint3 d, run;
-		const char*  why = "back";
+		// The same sprint can brush a shoulder, catch up from behind, or meet
+		// another runner head-on. Use relative closing speed in the ground plane.
+		RE::NiPoint3 normal{}, run{}, target{};
 		if (a_bumper && a_bumper != a_target) {
+			normal = a_target->GetPosition() - a_bumper->GetPosition();
+			normal.z = 0.0f;
 			a_bumper->GetLinearVelocity(run);
+			a_target->GetLinearVelocity(target);
+			run -= target;
 			run.z = 0.0f;
-			if (run.Length() > 50.0f) {
-				d = run;
-				why = "along the run";
-			} else {
-				d = a_target->GetPosition() - a_bumper->GetPosition();
-				d.z = 0.0f;
-				why = "from the bumper";
-			}
 		}
-		if (d.Length() < 1.0f) {
+		if (normal.Length() < 1.0f) {
 			const float heading = a_target->data.angle.z;
-			d = { -std::sin(heading), -std::cos(heading), 0.0f };
+			normal = run.Length() > 1.0f ? run : RE::NiPoint3(-std::sin(heading), -std::cos(heading), 0.0f);
 		}
-		d.Unitize();
+		normal.Unitize();
+		// Some bump notifications have no source. Retain a modest fallback.
+		const auto contact = a_bumper && a_bumper != a_target ?
+			impact::RunIn(normal.x, normal.y, run.x * kUnit, run.y * kUnit) :
+			impact::Bump{ normal.x, normal.y, 0.5f };
+		if (!(contact.scale > 0.0f)) {
+			return;
+		}
 		Blow b;
 		b.what = "bump";
 		b.type = kBlowBump;
 		b.interrupt = false;
 		b.by = a_bumper && a_bumper != a_target ? RE::ActorPtr(a_bumper) : RE::ActorPtr{};
-		b.dir = { d.x, d.y, 0.0f };
-		b.push = bumpPush_ * Rand(0.9f, 1.1f);
-		b.note = fmt::format("{:08X} at {:.0f} units/s, {}", a_bumper ? a_bumper->GetFormID() : 0, run.Length(), why);
+		b.dir = { contact.x, contact.y, 0.0f };
+		b.push = bumpPush_ * contact.scale;
+		b.note = fmt::format("{:08X} relative speed {:.2f} m/s, transfer x{:.2f}", a_bumper ? a_bumper->GetFormID() : 0, run.Length() * kUnit, contact.scale);
 		React(a_target, b);
 	}
-
 }

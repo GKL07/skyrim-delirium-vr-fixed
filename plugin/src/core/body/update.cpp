@@ -946,6 +946,14 @@ namespace delirium
 			}
 			// Environment-aware reactions (walls, low railings/stalls/boxes, ledges, stairs, water, perched clutter)
 			StepEnv(a, a_actor, dt);
+			// Reuse the two feet and centre of mass already sampled for the fall checks.
+			if (balancing && !fallen && !a.knockQueued && !a.death && a.flying == 0) {
+				const auto target = stance::Estimate(fl, fr, cp, cv, a.scale);
+				a.support.risk = stance::Approach(a.support.risk, target.risk, dt, 0.065f);
+				a.support.right = stance::Approach(a.support.right, target.right, dt, 0.09f);
+			} else {
+				a.support = {};
+			}
 			// Damage- and stamina-scaled per-limb fatigue + gradual pre-fall balance yielding + clutter softening
 			UpdateFatigue(a, a_actor, balancing, fallen, ke, dt);
 			// Animation-driven hybrid blending (per-joint activePose weights on bumps/light-medium hits + physical pre-recovery)
@@ -1300,6 +1308,7 @@ namespace delirium
 			if (a.hybridActive) {
 				dl.nm_agent_set_joint_pose_weights(a.agent, nullptr, 0, 0.0f);
 				a.hybridActive = false;
+				a.poseWeights.fill(0.0f);
 			}
 			a.preRecovering = false;
 			a.preRecover = 0.0f;
@@ -1311,24 +1320,30 @@ namespace delirium
 			clearBlend();
 			return;
 		}
-		// While already blending out to Skyrim's animation, keep upper body physically aligned so PLANCK never snaps
+		// Ease from the actual recoil weights. Starting at zero here can
+		// briefly drop a raised guard just as the actor regains balance.
+		auto recoverPose = [&](float legs) {
+			const float alpha = stance::Approach(0.0f, 1.0f, a_dt, a.hybridLight ? 0.10f : 0.17f);
+			for (std::size_t j = 0; j < a.poseWeights.size(); ++j) {
+				const float target = j < 6 ? legs : 0.90f;
+				a.poseWeights[j] += (target - a.poseWeights[j]) * alpha;
+			}
+			dl.nm_agent_set_joint_pose_weights(a.agent, a.poseWeights.data(), 20, std::max(hybridStiff_, 12.5f));
+			a.hybridActive = true;
+		};
 		if (a.blendingOut) {
 			if (preRecovery_) {
-				std::array<float, 20> w{};
-				for (std::size_t j = 6; j < 20; ++j) {
-					w[j] = 0.90f;
-				}
-				for (std::size_t j = 0; j < 6; ++j) {
-					w[j] = (a_ke < 1.5f) ? 0.30f : 0.0f;
-				}
-				dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, std::max(hybridStiff_, 12.5f));
-				a.hybridActive = true;
+				recoverPose(a_ke < 1.5f ? 0.30f : 0.0f);
 			}
 			return;
 		}
-		// Phase 1: Physical activePose pre-recovery once upright balance stabilizes -> seamless zero-snap exit
-		const float preDelay = a.hybridLight ? 0.25f : 0.45f;
-		const bool  canPreRecover = preRecovery_ && autoRelease_ && !a.skyStagger && a.sincePush > preDelay && a_ke < (a.hybridLight ? 4.0f : 3.0f);
+		// Let a catch step finish before pulling the body back to animation.
+		// Hysteresis avoids toggling at the boundary. The calm-out fallback
+		// still releases stationary actors on odd terrain.
+		const float preDelay = (a.hybridLight ? 0.25f : 0.45f) + 0.25f * (1.0f - a.fatigueStrength);
+		const bool  supported = a.support.risk < (a.preRecovering ? 0.55f : 0.25f);
+		const bool  canPreRecover = preRecovery_ && autoRelease_ && supported && !a.skyStagger &&
+		                            a.sincePush > preDelay && a_ke < (a.hybridLight ? 4.0f : 3.0f);
 		if (canPreRecover) {
 			if (!a.preRecovering) {
 				a.preRecovering = true;
@@ -1336,20 +1351,7 @@ namespace delirium
 				logger::info("{:08X}: pre-recovery: activePose upper body into Skyrim stance (KE {:.2f}{})", a_actor->GetFormID(), a_ke, a.hybridLight ? ", light hybrid" : "");
 			}
 			a.preRecover += a_dt;
-			const float rampDur = a.hybridLight ? 0.30f : 0.50f;
-			const float t = std::clamp(a.preRecover / rampDur, 0.0f, 1.0f);
-			const float s = t * t * (3.0f - 2.0f * t);
-			std::array<float, 20> w{};
-			for (std::size_t j = 6; j < 20; ++j) {
-				w[j] = 0.90f * s;
-			}
-			if (a_ke < 1.8f || a.hybridLight) {
-				for (std::size_t j = 0; j < 6; ++j) {
-					w[j] = 0.35f * s;
-				}
-			}
-			dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, std::max(hybridStiff_, 12.5f));
-			a.hybridActive = true;
+			recoverPose(a_ke < 1.8f || a.hybridLight ? 0.35f * (1.0f - a.support.risk) : 0.0f);
 			const float poseErr = dl.nm_agent_pose_error ? dl.nm_agent_pose_error(a.agent, "ub") : 1.0f;
 			const float minTime = a.hybridLight ? 0.18f : 0.28f;
 			const float maxTime = a.hybridLight ? 0.50f : 0.80f;
@@ -1394,7 +1396,7 @@ namespace delirium
 		// Upper body (6..19) blends toward live animation; legs stay 0.0 for full balance except gentle tracking on light non-interrupting hits
 		std::array<float, 20> w{};
 		if (a.hybridLight && a_ke < 4.5f) {
-			const float legW = std::clamp(baseW * 0.45f, 0.0f, 0.38f);
+			const float legW = std::clamp(baseW * 0.45f, 0.0f, 0.38f) * (1.0f - a.support.risk);
 			for (std::size_t j = 0; j < 6; ++j) {
 				w[j] = legW;
 			}
@@ -1432,6 +1434,7 @@ namespace delirium
 				w[j] *= hitScale;
 			}
 		}
+		a.poseWeights = w;
 		dl.nm_agent_set_joint_pose_weights(a.agent, w.data(), 20, hybridStiff_);
 		a.hybridActive = true;
 	}
@@ -1587,11 +1590,14 @@ namespace delirium
 			const float velFrac = std::clamp((hSpeed - 1.3f) / 1.8f, 0.0f, 1.0f);
 			const float keFrac = std::clamp((a_ke - 7.0f) / 16.0f, 0.0f, 1.0f);
 			const float fatigueAmp = 1.0f + 0.45f * (1.0f - bodyStr);
-			const float instability = std::clamp(std::max(tiltFrac, 0.65f * velFrac + 0.35f * keFrac) * fatigueAmp, 0.0f, 1.0f);
+			const float motion = std::max(tiltFrac, 0.65f * velFrac + 0.35f * keFrac);
+			const float instability = std::clamp(std::max(motion, 0.50f * a.support.risk) * fatigueAmp, 0.0f, 1.0f);
 			if (instability > 0.02f) {
-				const float legYield = std::clamp(1.0f - balanceYield_ * instability, 0.38f, 1.0f);
-				for (std::size_t j = 0; j < 6; ++j) {
-					js[j] *= legYield;
+				const float left = stance::LegStrength(balanceYield_, instability, 1.0f - a.support.right);
+				const float right = stance::LegStrength(balanceYield_, instability, a.support.right);
+				for (std::size_t j = 0; j < 3; ++j) {
+					js[j] *= left;
+					js[j + 3] *= right;
 				}
 			}
 		}

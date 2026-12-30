@@ -4,6 +4,7 @@
 #include "delirium_physics.h"
 #include "vec.h"
 #include "body/skyrim_body.h"
+#include "body/stance.h"
 #include "reactions/env.h"
 
 #include <SimpleIni.h>
@@ -337,6 +338,8 @@ namespace delirium
 			bool                               preRecovering{};
 			float                              preRecover{};
 			bool                               hybridActive{};
+			std::array<float, 20>              poseWeights{};
+			stance::Support                    support{};
 			// Damage & stamina-scaled per-limb fatigue
 			float                              fatigueStrength{ 1.0f };
 			float                              dyingStartStrength{ 1.0f };
@@ -374,7 +377,7 @@ namespace delirium
 		void Push(Active& a_act, RE::Actor* a_actor);
 		// a push at a_at (metres, the agent's frame) along a_dir; with another push in the last 0.3 s only what this
 		// one adds over it. Returns the N s applied
-		float AddPush(Active& a, const float* a_at, const V3& a_dir, float a_push, float a_pelvis = 0.0f);
+		float AddPush(Active& a, const float* a_at, const V3& a_dir, float a_push, int a_part = -1, float a_headShare = 0.0f);
 		float DamageScale(RE::Actor* a_target, float a_damage) const;  // the push's scale for a hit of this much damage
 		// a melee blow's push (N s, 0 if it isn't one) and its way (unit): by the attack, the weapon's weight and the damage
 		float StrikePush(RE::Actor* a_target, const RE::HitData& a_hit, RE::NiPoint3& a_dir) const;
@@ -396,6 +399,7 @@ namespace delirium
 			bool         exact{};        // at is on her (else the chest)
 			V3           dir{};          // the way it pushes (unit)
 			float        push{};         // N s
+			float        staggerTarget{};  // total requested by a second notification of the same melee hit
 			float        damage{};       // raw hit damage for per-limb trauma accumulation
 			bool         knocks{};      // a shout that staggers as hard as Fus Ro Dah (kKnockStagger): only it takes a row's throw
 			int          element{ -1 };  // kFire / kShock: that reaction on top, for its own time
