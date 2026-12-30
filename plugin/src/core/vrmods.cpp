@@ -25,24 +25,44 @@ namespace delirium::vrmods
 			virtual unsigned int GetBuildNumber() = 0;
 		};
 
-		std::mutex                                                              g_heldLock;
-		std::unordered_map<const RE::Actor*, std::chrono::steady_clock::time_point> g_heldAt;  // last seen in a hand
-		std::atomic<const RE::TESObjectREFR*>                                       g_heldHand[2]{ nullptr, nullptr };
-		std::atomic<IHiggs001*>  g_higgs{ nullptr };
+		using Clock = std::chrono::steady_clock;
+		struct Held
+		{
+			Clock::time_point at;
+			grip::Hold hold;
+		};
+		std::mutex g_heldLock;
+		std::unordered_map<RE::FormID, Held> g_heldAt;
+		std::uint64_t g_ticket{};
+		std::atomic<RE::FormID> g_heldHand[2]{};
+		std::atomic<IHiggs001*> g_higgs{ nullptr };
 		std::atomic<IPlanck001*> g_planck{ nullptr };
 
-		void TouchHeld(const RE::Actor* a_actor)
+		// Caller holds g_heldLock. No raw actor pointers survive a callback.
+		Held& Touch(RE::FormID id)
 		{
-			if (!a_actor) {
-				return;
-			}
-			const auto       now = std::chrono::steady_clock::now();
-			std::scoped_lock l(g_heldLock);
-			g_heldAt[a_actor] = now;
+			const auto now = Clock::now();
 			if (g_heldAt.size() > 64) {
-				std::erase_if(g_heldAt, [&](const auto& p) { return now - p.second > std::chrono::seconds(10); });
+				std::erase_if(g_heldAt, [&](const auto& p) { return !p.second.hold.hands && now - p.second.at > std::chrono::seconds(10); });
 			}
+			auto& entry = g_heldAt[id];
+			entry.at = now;
+			return entry;
 		}
+
+		bool LiveGrip(const RE::Actor* actor)
+		{
+			auto* h = g_higgs.load();
+			return h && (h->GetGrabbedObject(true) == actor || h->GetGrabbedObject(false) == actor);
+		}
+	}
+
+	void ResetHands()
+	{
+		std::scoped_lock l(g_heldLock);
+		g_heldHand[0] = 0;
+		g_heldHand[1] = 0;
+		g_heldAt.clear();
 	}
 
 	void Set(void* a_higgs, void* a_planck)
@@ -54,8 +74,7 @@ namespace delirium::vrmods
 		// Do NOT call h->GetGrabbedObject() here: vrmods::Set runs at kPostPostLoad, before HIGGS
 		// allocates g_leftHand/g_rightHand at kDataLoaded (calling it here dereferences nullptr and
 		// crashes before the main menu).
-		g_heldHand[0].store(nullptr, std::memory_order_release);
-		g_heldHand[1].store(nullptr, std::memory_order_release);
+		ResetHands();
 		logger::info("VR mods: HIGGS {}, PLANCK {}", h ? std::format("build {}", h->GetBuildNumber()) : "not found",
 			p ? std::format("build {}", p->GetBuildNumber()) : "not found");
 	}
@@ -65,22 +84,65 @@ namespace delirium::vrmods
 
 	void OnHiggsGrab(bool a_isLeft, RE::TESObjectREFR* a_refr)
 	{
-		g_heldHand[a_isLeft ? 0 : 1].store(a_refr, std::memory_order_release);
-		if (auto* actor = a_refr ? a_refr->As<RE::Actor>() : nullptr) {
-			TouchHeld(actor);
-			logger::info("higgs: {} hand grabbed {:08X} '{}'", a_isLeft ? "left" : "right", actor->GetFormID(), actor->GetName());
+		const auto idx = a_isLeft ? 0 : 1;
+		auto* actor = a_refr ? a_refr->As<RE::Actor>() : nullptr;
+		const auto id = actor ? actor->GetFormID() : 0;
+		std::uint64_t ticket{};
+		{
+			std::scoped_lock l(g_heldLock);
+			const auto old = g_heldHand[idx].exchange(id);
+			if (old && old != id) {
+				// A replacement without a drop callback does not qualify for an early handoff.
+				auto& hold = Touch(old).hold;
+				hold.Drop(1u << idx);
+				hold.dropped = false;
+			}
+			if (!actor) {
+				return;
+			}
+			auto& hold = Touch(id).hold;
+			if (hold.Grab(1u << idx, ++g_ticket)) {
+				ticket = hold.ticket;
+			}
+		}
+		logger::info("higgs: {} hand grabbed {:08X} '{}'", a_isLeft ? "left" : "right", id, actor->GetName());
+		if (ticket && g_tasks && Planck()) {
+			// Defer until HIGGS has finished setting up the constraint. A drop/re-grab cancels the old task.
+			g_tasks->AddTask([handle = actor->GetHandle(), ticket]() {
+				auto held = handle.get();
+				if (!held || !LiveGrip(held.get())) {
+					return;
+				}
+				{
+					std::scoped_lock l(g_heldLock);
+					auto it = g_heldAt.find(held->GetFormID());
+					if (it == g_heldAt.end() || !it->second.hold.StillHeld(ticket)) {
+						return;
+					}
+				}
+				Engine::Get().GrabToLift(held.get());
+			});
 		}
 	}
 
 	void OnHiggsDrop(bool a_isLeft, RE::TESObjectREFR* a_refr)
 	{
 		const auto idx = a_isLeft ? 0 : 1;
-		const auto* prev = g_heldHand[idx].exchange(nullptr, std::memory_order_acq_rel);
-		auto*       refr = a_refr ? a_refr : const_cast<RE::TESObjectREFR*>(prev);
-		if (auto* actor = refr ? refr->As<RE::Actor>() : nullptr) {
-			TouchHeld(actor);
-			logger::info("higgs: {} hand dropped {:08X} '{}'", a_isLeft ? "left" : "right", actor->GetFormID(), actor->GetName());
+		// The dropping hand is still in HeldBody during this callback. Query only its partner.
+		auto* h = g_higgs.load();
+		const auto* other = h ? h->GetGrabbedObject(!a_isLeft) : nullptr;
+		std::scoped_lock l(g_heldLock);
+		const auto id = g_heldHand[idx].load();
+		if (!id || (a_refr && a_refr->GetFormID() != id)) {
+			return;
 		}
+		g_heldHand[idx] = 0;
+		const bool otherReleased = g_heldHand[1 - idx].load() == id && h && (!other || other->GetFormID() != id);
+		if (otherReleased) {
+			g_heldHand[1 - idx] = 0;
+		}
+		const bool last = Touch(id).hold.Drop(1u << idx, otherReleased);
+		logger::info("higgs: {} hand dropped {:08X}, final release {}", a_isLeft ? "left" : "right", id, last);
 	}
 
 	void LogHiggs()
@@ -102,26 +164,58 @@ namespace delirium::vrmods
 		if (!a_actor) {
 			return false;
 		}
-		// Fast lock-free check populated instantaneously by HIGGS AddGrabbedCallback
-		if (g_heldHand[0].load(std::memory_order_acquire) == a_actor || g_heldHand[1].load(std::memory_order_acquire) == a_actor) {
-			TouchHeld(a_actor);
-			return true;
-		}
-		auto* h = g_higgs.load(std::memory_order_relaxed);
-		if (!h) {
+		const auto id = a_actor->GetFormID();
+		const bool tracked = g_heldHand[0].load() == id || g_heldHand[1].load() == id;
+		if (tracked) {
+			if (LiveGrip(a_actor)) {
+				return true;
+			}
+			// A grab callback comes before HIGGS enters HeldBody. Allow that transition,
+			// then recover missing drop events conservatively without authorizing a fast throw.
+			std::scoped_lock l(g_heldLock);
+			auto it = g_heldAt.find(id);
+			if (it != g_heldAt.end() && it->second.hold.hands) {
+				if (Clock::now() - it->second.at < std::chrono::milliseconds(100)) {
+					return true;
+				}
+				for (auto& hand : g_heldHand) {
+					if (hand.load() == id) {
+						hand = 0;
+					}
+				}
+				it->second = { Clock::now(), {} };
+			}
 			return false;
 		}
-		const bool held = h->GetGrabbedObject(true) == a_actor || h->GetGrabbedObject(false) == a_actor;
-		if (held) {
-			TouchHeld(a_actor);
+		if (LiveGrip(a_actor)) {
+			std::scoped_lock l(g_heldLock);
+			auto& hold = Touch(id).hold;
+			hold.ready = false;
+			hold.previous = {};
+			return true;
 		}
-		return held;
+		return false;
 	}
 
-	bool HiggsHeldRecently(const RE::Actor* a_actor, float a_seconds)
+	bool HiggsHeldRecently(const RE::Actor* a_actor, float a_seconds, bool a_allowThrow)
 	{
 		std::scoped_lock l(g_heldLock);
-		const auto       it = g_heldAt.find(a_actor);
-		return it != g_heldAt.end() && std::chrono::steady_clock::now() - it->second < std::chrono::duration<float>(a_seconds);
+		const auto it = g_heldAt.find(a_actor->GetFormID());
+		if (it == g_heldAt.end()) {
+			return false;
+		}
+		const auto& entry = it->second;
+		return entry.hold.hands || (!(a_allowThrow && entry.hold.ready) && Clock::now() - entry.at < std::chrono::duration<float>(a_seconds));
+	}
+
+	bool SampleThrow(const RE::Actor* a_actor, const grip::Motion& a_motion, float a_minimum)
+	{
+		std::scoped_lock l(g_heldLock);
+		const auto it = g_heldAt.find(a_actor->GetFormID());
+		if (it == g_heldAt.end()) {
+			return false;
+		}
+		auto& entry = it->second;
+		return entry.hold.Sample(std::chrono::duration<float>(Clock::now() - entry.at).count(), a_motion, a_minimum);
 	}
 }

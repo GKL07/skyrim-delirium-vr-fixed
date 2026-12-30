@@ -69,7 +69,10 @@ namespace delirium
 
 	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover, bool a_death, bool a_forDeath)
 	{
-		if (vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
+		const auto inHand = [&]() {
+			return vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs, a_takeover && !a_death);
+		};
+		if (inHand()) {
 			logger::info("{:08X}: held by HIGGS (or just let go), left alone", a_actor->GetFormID());
 			return nullptr;
 		}
@@ -106,6 +109,9 @@ namespace delirium
 		}
 		if (wasLocked) {
 			a_engineLock.lock();
+		}
+		if (inHand()) {
+			return nullptr;  // a hand may have caught the actor while gathering the world patch
 		}
 		if (checkPlanck && nearPlayer && !hasPlanckBodies) {
 			logger::info("{:08X} '{}': upright activation skipped (PLANCK active ragdoll not in Havok world)",
@@ -661,9 +667,9 @@ namespace delirium
 		if (vrmods::HiggsHolds(a_actor)) {
 			return;  // a HIGGS hand holds her
 		}
-		if (vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
-			RestoreOriginalMass(a_actor);  // HIGGS just wrote its saved inertia back, which may be ours: Skyrim's again
-			return;  // and she is taken once HIGGS has let go for a moment (PLANCK ragdolls a grabbed NPC): looked at again once she is let go or thrown
+		const bool recent = vrmods::HiggsHeldRecently(a_actor, kAfterHiggs);
+		if (recent) {
+			RestoreOriginalMass(a_actor);  // undo any cached Delirium inertia HIGGS wrote back
 		}
 		using K = RE::KNOCK_STATE_ENUM;
 		const auto ks = a_actor->AsActorState()->GetKnockState();
@@ -684,20 +690,29 @@ namespace delirium
 		// the lead-in comes before Skyrim's push: taken over then, the push would hit puppet bodies (no mass) and do
 		// nothing. Skyrim's ragdoll runs it; Delirium starts once the push is on the bodies.
 		{
+			grip::Motion motion;
 			float mean = 0, fastest = 0, mass = 0;
 			RE::BSAnimationGraphManagerPtr mgr;
 			if (a_actor->GetAnimationGraphManager(mgr) && mgr && !mgr->graphs.empty() && mgr->graphs[0]) {
 				if (auto* d = mgr->graphs[0]->characterInstance.ragdollDriver.get(); d && d->ragdoll) {
 					for (auto* b : d->ragdoll->rigidBodies) {
 						if (!b) {
+							motion.sane = false;
 							continue;
 						}
 						const auto* lv = reinterpret_cast<const float*>(&b->motion.linearVelocity);
-						const float im = reinterpret_cast<const float*>(&b->motion.inertiaAndMassInv)[3];
+						const auto* inv = reinterpret_cast<const float*>(&b->motion.inertiaAndMassInv);
+						if (recent) {
+							motion.Add(inv, lv, reinterpret_cast<const float*>(&b->motion.angularVelocity));
+						}
+						const float im = inv[3];
 						const float m = im > 0.0f ? 1.0f / im : 0.0f, s = std::sqrt(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
 						mean += m * s, mass += m, fastest = std::max(fastest, s);
 					}
 				}
+			}
+			if (recent && !vrmods::SampleThrow(a_actor, motion, std::max(1.75f, flyMin_))) {
+				return;  // keep the usual delay for slow drops, incomplete releases and unstable bodies
 			}
 			mean = mass > 0.0f ? mean / mass : 0.0f;
 			logger::info("{:08X}: Skyrim ragdoll, knock state {}: bodies {:.2f} m/s mass-weighted, fastest {:.2f} m/s", id, static_cast<int>(ks),
@@ -709,6 +724,9 @@ namespace delirium
 		logger::info("{:08X} '{}': into Skyrim's ragdoll (knock state {}): taking over", id, a_actor->GetName(), static_cast<int>(ks));
 		std::unique_lock<std::recursive_mutex> al;
 		if (!Activate(a_actor, al, l, true)) {
+			if (vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
+				return;
+			}
 			return skip("no Delirium body for this skeleton");
 		}
 	}

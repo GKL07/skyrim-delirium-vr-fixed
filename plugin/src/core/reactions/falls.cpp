@@ -29,7 +29,7 @@ namespace delirium
 			return;
 		}
 		const auto id = a_actor->GetFormID();
-		if (FindActive(a_actor) || IsSkipped(id)) {
+		if (FindActive(a_actor) || IsSkipped(id) || vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
 			return;
 		}
 		std::unique_lock l(lock_);
@@ -46,7 +46,9 @@ namespace delirium
 		std::unique_lock<std::recursive_mutex> al;
 		auto                                   act = Activate(a_actor, al, l, false, false, true);
 		if (!act) {
-			noFallBody_.push_back(id);  // no Delirium body for this skeleton: not tried again
+			if (!vrmods::HiggsHolds(a_actor) && !vrmods::HiggsHeldRecently(a_actor, kAfterHiggs)) {
+				noFallBody_.push_back(id);  // unsupported skeleton
+			}
 			return;
 		}
 		auto& a = *act;
@@ -61,8 +63,9 @@ namespace delirium
 		a.flyMode = 2;
 		a.ledgeFall = true;
 		a.flyAt = a.age;
-		a.braced = false;
-		a.braceCheckAt = a.age + 0.1f;
+		a.descent = {};
+		a.descent.peak = -vz;
+		a.braceCheckAt = a.age;
 		a.writheFor = writheTime_ + writheAdd_ * std::clamp(drop / 10.0f, 0.0f, 1.0f);
 		a.writheOomph = std::clamp(drop / 10.0f, 0.0f, 1.0f);
 		a.writheElement = -1;

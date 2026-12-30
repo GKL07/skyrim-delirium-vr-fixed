@@ -27,7 +27,7 @@ All checked against a decrypted copy of the 1.4.15 exe with capstone, and every 
 ## VR-specific changes
 
 - Hooks chain after other mods' hooks at the same call (PLANCK patches driveToPose and the get-up check first).
-- HIGGS (`GetGrabbedObject`): Delirium never drives an NPC held in a HIGGS hand, and waits 0.6 s after a drop.
+- HIGGS (`GetGrabbedObject`): Delirium leaves held bodies to the VR grab. After a drop it waits 0.6 s unless Beta 2 detects a stable throw.
 - HIGGS saves a body's inertia on grab and writes it back on drop. If Delirium had scaled it, HIGGS wrote the scaled
   value back and every grab compounded it until the physics exploded. Delirium now keeps each body's original
   inertia and mass from first sight and restores them after a HIGGS drop.
@@ -67,3 +67,17 @@ Install the complete MO2 archive in its own mod slot and disable the previous De
 - An estimate of where the moving center of mass will land relative to the feet changes how much each leg yields. Animation recovery starts from the current pose weights. Compare light hits during an attack with a heavy hit from the side, then repeat at low stamina.
 
 For the offline comparison, build the Linux SDK with `cargo build --release --locked -p delirium-sdk` in GKL07/delirium-physics (skyrim branch, tested at 8c20a68). From this repository run `DELIRIUM_DIR=/path/to/delirium-physics tools/check-response.sh`. The check needs a C++23 compiler and the SDK shared library. It exercises impulse and stance calculations and compares peak hit-part speeds over the first 100 ms of matched, upright balance trials. It does not run Skyrim's animation graph or Havok. In VR, also check PLANCK melee, HIGGS grab/release, stairs and get-up interruptions on a test save.
+
+## A-EH Beta 2 — pickups, throws and falls
+
+With HIGGS and PLANCK loaded, `[Ragdoll] bGrabToLift=1` and `bTakeOver=1` let the first confirmed grip request a zero-force knockdown on an eligible standing adult NPC. A second hand shares that grip. HIGGS still sets the constraint, weight, reach and release velocity. Set `bGrabToLift=0` to keep your existing tug mod in charge of pickup while retaining the new airborne reactions. This build leaves other mods' configuration files alone.
+
+- On the last release, Delirium restores cached inertia. It can react after 120 ms and two consistent samples of a moving body. Keyframed bodies, isolated limb motion and unstable velocities retain the usual delay. Catching the NPC cancels the handoff.
+- Throws inherited from Havok use speed in all three axes. The `fly.knock` and `fly.knock.far` rules control their opening poses. A short arc predicts a wall or floor impact and directs bracing toward it. A wall brace can be followed by a floor brace. The inherited velocity is applied only once.
+- A living NPC needs to slow down near a surface or settle after a descent before the ground reaction begins. An eight-second fallback covers missing geometry. Faster descents can extend the reaction within the existing `[Down]` settings. Skyrim still handles fall damage.
+
+Run `tools/check-response.sh` for the standalone checks. In a VR test save, try one-handed pickup without pulling, both hands on the same limb, swapping hands, release and immediate catch, a gentle set-down, a wall throw, and a vertical drop. Check that a grabbed NPC stays with the hand and gets up normally after release. Repeat with pickup disabled and the usual tug mod enabled.
+
+### Bookmarked experiment — NPC reaching for the player's wrist
+
+For a neck or upper-chest grip, identify the held node through a compatible HIGGS API and aim the nearest free hand toward the tracked wrist. Start with a reach limited by arm length and joint range. Blend out on release, loss of tracking, incapacitation or a second grip. Verify that HIGGS and PLANCK can accept this pose without opposing forces before considering a physical clasp. Beta 2 does not drive the NPC's hands during a hold.

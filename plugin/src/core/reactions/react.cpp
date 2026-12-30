@@ -455,7 +455,8 @@ namespace delirium
 		// the reaction table: fly.element.far, fly.element, fly.far, fly; the element's layers on top
 		std::string       key = "(none)";
 		const std::string el = ElementName(b.element);
-		const bool        isFar = along >= highFallAt_;
+		const float       speed = b.inherited ? std::hypot(along, b.fly.z) : along;
+		const bool        isFar = speed >= highFallAt_;
 		std::vector<std::string> keys;
 		if (!el.empty()) {
 			if (isFar) {
@@ -561,9 +562,12 @@ namespace delirium
 		}
 		a.flying = 1;
 		a.flyAt = a.age;
-		a.braced = false;
-		a.braceCheckAt = a.age + 0.1f;
-		const float hard = std::clamp(along / std::max(flyMax_, 1e-3f), 0.0f, 1.0f);
+		a.descent = {};
+		a.descent.peak = std::max(0.0f, -b.fly.z);
+		a.ledgeFall = false;
+		a.writheAt = a.writheUntil = -1.0f;
+		a.braceCheckAt = a.age;
+		const float hard = std::clamp(speed / std::max(flyMax_, 1e-3f), 0.0f, 1.0f);
 		a.writheFor = writheTime_ + writheAdd_ * std::max(hard, b.oomph);
 		a.writheOomph = std::max(hard, b.oomph);
 		a.writheElement = b.element;
@@ -830,15 +834,15 @@ namespace delirium
 		if (!self) {
 			return;
 		}
-		const float along = std::sqrt(a_vel.x * a_vel.x + a_vel.y * a_vel.y);
-		if (along >= flyMin_) {
+		const float speed = std::hypot(a_vel.x, a_vel.y, a_vel.z);
+		if (speed >= flyMin_) {
 			Blow b;
 			b.what = "Skyrim's knock";
 			b.note = "taken over";
 			b.type = kBlowKnock;
 			b.fly = a_vel;
 			b.inherited = true;
-			b.oomph = std::clamp(along / std::max(flyMax_, 1e-3f), 0.0f, 1.0f);
+			b.oomph = std::clamp(speed / std::max(flyMax_, 1e-3f), 0.0f, 1.0f);
 			// a shout's knock-down (Fus Ro Dah, a mod's): its own thrown rows (fly.shout), its element on top
 			if (LastHit last; RecentHit(self->GetFormID(), 1.0f, last) && last.shout) {
 				b.what = "shout";
@@ -857,7 +861,7 @@ namespace delirium
 		a.writheOomph = 0.0f;
 		a.writheElement = -1;
 		a.writheAt = a.age + 0.8f;  // once she is down
-		logger::info("{:08X}: Skyrim's knock, {:.1f} m/s: falling over, breaking the fall, then reacting on the ground", self->GetFormID(), along);
+		logger::info("{:08X}: Skyrim's knock, {:.1f} m/s: falling over, breaking the fall, then reacting on the ground", self->GetFormID(), speed);
 	}
 
 }

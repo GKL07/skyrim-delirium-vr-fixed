@@ -308,6 +308,7 @@ namespace delirium
 
 	void Engine::ReleaseAll(const char* a_why)
 	{
+		vrmods::ResetHands();
 		KillHeld(a_why);
 		std::scoped_lock l(lock_);
 		{

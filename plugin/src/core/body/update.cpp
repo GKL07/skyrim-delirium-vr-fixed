@@ -482,37 +482,38 @@ namespace delirium
 			if (a.flying > 0) {
 				float cp[3]{}, cv[3]{};
 				dl.nm_agent_get_com(a.agent, cp, cv);
-				// thrown at something (a wall, a rock, the ground coming up): arms out at it
-				if (!a.braced && !a.airDeath && a.flyMode != 3 && a.age >= a.braceCheckAt) {
-					a.braceCheckAt = a.age + 0.1f;
-					const float sp = std::sqrt(cv[0] * cv[0] + cv[1] * cv[1] + cv[2] * cv[2]);
-					if (sp > 1.0f) {
-						const float dir[3]{ cv[0] / sp, cv[1] / sp, cv[2] / sp };
-						float       dist = 0.0f, n[3]{};
-						if (dl.nm_world_raycast(a.world, cp, dir, 0.5f + 0.35f * sp, &dist, n) > 0) {
-							const float pos[3]{ cp[0] + dir[0] * dist, cp[1] + dir[1] * dist, cp[2] + dir[2] * dist };
-							a.braced = true;
-							if (a.flyMode != 2) {
-								dl.nm_msg_begin(a.agent, "armsWindmillAdaptive");
-								dl.nm_msg_set_bool(a.agent, "start", 0);
-								dl.nm_msg_send(a.agent, a.world);
-							}
-							dl.nm_msg_begin(a.agent, "braceForImpact");
-							dl.nm_msg_set_bool(a.agent, "start", 1);
-							dl.nm_msg_set_vec3(a.agent, "pos", pos);
-							dl.nm_msg_set_vec3(a.agent, "look", pos);
-							if (dl.nm_msg_send(a.agent, a.world) < 0) {
-								logger::error("  brace: {}", LastError());
-							}
-							logger::info("{:08X}: thrown at something {:.1f} m ahead (facing {:.1f} {:.1f} {:.1f}) at {:.1f} m/s: bracing", a_actor->GetFormID(), dist, n[0], n[1],
-								n[2], sp);
+				// A wall can be followed by a separate floor impact. Retarget once for each.
+				auto& fall = a.descent;
+				if (!a.airDeath && !fall.bracedFloor && a.age >= a.braceCheckAt) {
+					a.braceCheckAt = a.age + 0.06f;
+					const auto hit = flight::Predict(cp, cv, [&](const float* from, const float* dir, float len, float* d, float* n) {
+						return dl.nm_world_raycast(a.world, from, dir, len, d, n);
+					});
+					if (hit && (hit->floor || !fall.bracedWall)) {
+						if (a.flyMode != 2 && !fall.bracedWall) {
+							const char* pose = a.flyMode == 3 ? "bodyFoetal" : a.flyMode == 1 ? "bodyRollUp" : "armsWindmillAdaptive";
+							dl.nm_msg_begin(a.agent, pose);
+							dl.nm_msg_set_bool(a.agent, "start", 0);
+							dl.nm_msg_send(a.agent, a.world);
+						}
+						dl.nm_msg_begin(a.agent, "braceForImpact");
+						dl.nm_msg_set_bool(a.agent, "start", 1);
+						dl.nm_msg_set_vec3(a.agent, "pos", hit->position);
+						dl.nm_msg_set_vec3(a.agent, "look", hit->position);
+						dl.nm_msg_set_float(a.agent, "bodyStiffness", std::clamp(7.0f + 0.5f * hit->approach, 8.0f, 12.0f));
+						if (dl.nm_msg_send(a.agent, a.world) < 0) {
+							logger::error("  brace: {}", LastError());
+						} else {
+							(hit->floor ? fall.bracedFloor : fall.bracedWall) = true;
+							logger::info("{:08X}: bracing for {} in {:.2f} s, closing {:.1f} m/s", a_actor->GetFormID(),
+								hit->floor ? "ground" : "wall", hit->time, hit->approach);
 						}
 					}
 				}
 				// coming down: reach to catch it (highFall and airDeath smartFall handle their own descent)
-				if (a.flying == 1 && a.age - a.flyAt > 0.25f && (cv[2] < -1.5f || a.age - a.flyAt > 2.5f)) {
+				if (a.flying == 1 && (cv[2] < -1.5f || (a.airDeath && a.age - a.flyAt > 2.5f)) && a.age - a.flyAt > (a.airDeath ? 0.25f : 0.06f)) {
 					a.flying = 2;
-					if (a.flyMode < 2 && !a.airDeath) {
+					if (!a.airDeath && (a.flyMode < 2 || (a.flyMode == 3 && fall.bracedFloor))) {
 						dl.nm_msg_begin(a.agent, "pedalLegs");
 						dl.nm_msg_set_bool(a.agent, "start", 0);
 						dl.nm_msg_send(a.agent, a.world);
@@ -530,7 +531,7 @@ namespace delirium
 			}
 			// down: by what took her down, then still, and Skyrim gets her up. Burning: rolling, thrashing at the flames;
 			// shocked: convulsing, the current still in her; frozen: curled up, shivering; else writhing or curled up
-			if (a.writheAt >= 0.0f && a.age >= a.writheAt) {
+			if (a.flying == 0 && a.writheAt >= 0.0f && a.age >= a.writheAt) {
 				a.writheAt = -1.0f;
 				const float o = a.writheOomph;
 				const int   el = a.writheElement;
@@ -761,7 +762,22 @@ namespace delirium
 						hitGround = true;
 					}
 				}
-				landed = a.ledgeFall ? LedgeLanded(a) : (a.flying == 2 && a.age - a.flyAt > 0.5f && hitGround && hp[2] - floorZ < 0.6f) || a.age - a.flyAt > (a.airDeath ? 8.0f : 3.0f);
+				if (a.airDeath) {
+					landed = a.ledgeFall ? LedgeLanded(a) :
+						(a.flying == 2 && a.age - a.flyAt > 0.5f && hitGround && hp[2] - floorZ < 0.6f) || a.age - a.flyAt > 8.0f;
+				} else {
+					float centre[3]{}, velocity[3]{};
+					dl.nm_agent_get_com(a.agent, centre, velocity);
+					const float down[]{ 0.0f, 0.0f, -1.0f };
+					float distance{}, normal[3]{};
+					const bool low = (hitGround && hp[2] - floorZ < 0.6f) ||
+						(dl.nm_world_raycast(a.world, centre, down, 0.65f, &distance, normal) > 0 && normal[2] > 0.4f);
+					landed = a.descent.Landed(a.age - a.flyAt, dt, velocity[2], low);
+					if (landed && a.writheFor > 0.0f) {
+						a.writheOomph = std::max(a.writheOomph, a.descent.Severity());
+						a.writheFor = std::max(a.writheFor, writheTime_ + writheAdd_ * a.writheOomph);
+					}
+				}
 				if (landed) {
 					logger::info("{:08X}: landed after {:.2f} s (head {:.2f} m above ground)", a_actor->GetFormID(), a.age - a.flyAt,
 						hitGround ? hp[2] - floorZ : hp[2]);
@@ -861,8 +877,8 @@ namespace delirium
 				a.flyMode = 2;
 				a.ledgeFall = true;
 				a.flyAt = a.age;
-				a.braced = false;
-				a.braceCheckAt = a.age + 0.1f;
+				a.descent = {};
+				a.braceCheckAt = a.age;
 				a.writheFor = std::max(a.writheFor, writheTime_ + 0.5f * writheAdd_);
 				Reacting(a);
 			}

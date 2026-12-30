@@ -6,6 +6,7 @@
 #include "body/skyrim_body.h"
 #include "body/stance.h"
 #include "reactions/env.h"
+#include "reactions/flight.h"
 
 #include <SimpleIni.h>
 
@@ -115,6 +116,7 @@ namespace delirium
 		void Command(std::string_view a_line);  // main thread: a line of the command file (see Command in engine.cpp)
 		void Shutdown();                        // main thread, before the core is unloaded: let go of every NPC
 		void ReleaseAll(const char* a_why);     // let go of every NPC (loading screen)
+		void GrabToLift(RE::Actor* a_actor);  // main thread after a confirmed HIGGS grab
 		void NoKillMoves();  // [Deaths]: Skyrim's killmoves and kill cams off (Delirium plays the death)
 		void AfterAnimation(RE::Actor* a_actor, float a_delta);  // after Skyrim's animation update: steps the physics
 		void AfterPose(RE::Actor* a_actor, bool a_postPhysics);
@@ -298,7 +300,7 @@ namespace delirium
 			float                              offBalance{};        // s her balance has been off (a behaviour restarting it is off for a moment: not a fall)
 			int                                flyMode{};           // 0 windmill + pedal, 1 rolled up, 2 highFall, 3 curled up kicking
 			bool                               ledgeFall{};         // flying off a ledge on her own (reactions/falls.cpp): landed by the ground under her
-			bool                               braced{};            // thrown at something: arms out at it
+			flight::Descent                    descent{};           // contact prediction and vertical landing speed
 			float                              braceCheckAt{};      // age of the next look ahead
 			float                              writheFor{};         // s she writhes once she is down (0: she doesn't)
 			float                              writheAt{ -1.0f };   // age the writhe starts (she has caught the fall first)
@@ -545,7 +547,7 @@ namespace delirium
 		std::unordered_set<RE::FormID>                         skip_;  // in Skyrim's ragdoll but not ours (getting up, paralysed, ...)
 		std::mutex                                             worldCacheLock_;
 		std::vector<std::shared_ptr<WorldPatch>>               worldCache_;  // LRU cache of shared immutable NmWorlds
-		static constexpr float                kAfterHiggs = 0.6f;          // s after a HIGGS hand lets go before Delirium takes her
+		static constexpr float                kAfterHiggs = 0.6f;          // s to wait unless a stable throw is confirmed
 		bool                                  vrAfterAnimation_{ true };  // [VRDebug] iCoreAfterAnimation
 		bool                                  vrMeet_{ true };            // [VRDebug] iCoreMeet (bodies meeting bodies)
 		bool                                  vrMeetOthers_{ true };      // [VRDebug] iCoreMeetOthers
@@ -571,6 +573,7 @@ namespace delirium
 		bool          trace_{ false };        // [Test] bTrace: verbose per-frame root/lead trace logs
 		int           tracks_{ 0 };
 		bool          collision_{ true };
+		bool          grabToLift_{ true };  // [Ragdoll] bGrabToLift
 		bool          takeOver_{ true };  // [Ragdoll] bTakeOver
 		float         gain_{ 0.95f };      // [Ragdoll] fTorqueGain
 		float         muscleDamp_{ 1.40f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)
