@@ -23,6 +23,9 @@ namespace delirium
 				act.reset();
 			}
 		}
+		if (act && act->grasp.active) {
+			return;  // PLANCK owns contact while the limited grip controller is active
+		}
 		if (act && (act->knockQueued || act->death)) {
 			DownHit(*act, a_target, a_blow);
 			return;

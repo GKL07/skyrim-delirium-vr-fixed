@@ -26,35 +26,6 @@ namespace delirium
 		return true;
 	}
 
-	void Engine::GrabToLift(RE::Actor* a_actor)
-	{
-		if (!vrAfterAnimation_ || !vrTakeOver_ || !takeOver_ || !vrmods::Planck() ||
-		    !Eligible(a_actor, "grab", true) || a_actor->IsDead()) {
-			return;
-		}
-		// A second throw can start while the last knockdown is still in Skyrim's get-up queue.
-		UnmarkSkipped(a_actor->GetFormID());
-		if (!grabToLift_ || a_actor->IsInRagdollState()) {
-			return;
-		}
-		auto* race = a_actor->GetRace();
-		auto* state = a_actor->AsActorState();
-		if (!race || !race->HasKeywordString("ActorTypeNPC") || race->data.raceSize >= RE::RACE_SIZE::kLarge ||
-		    race->data.flags.any(RE::RACE_DATA::Flag::kNoKnockdowns) || a_actor->IsChild() || a_actor->IsGhost() ||
-		    a_actor->IsInKillMove() || a_actor->GetCurrentScene() || state->IsSwimming() || state->IsFlying() || state->IsBleedingOut() ||
-		    state->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal ||
-		    a_actor->AsActorValueOwner()->GetActorValue(RE::ActorValue::kParalysis) > 0.0f) {
-			return;
-		}
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		auto* process = a_actor->GetActorRuntimeData().currentProcess;
-		if (player && process) {
-			// Use the game's transition only. HIGGS supplies the constraint and all lifting force.
-			process->KnockExplosion(a_actor, player->GetPosition(), 0.0f);
-			logger::info("{:08X}: lift on grip, requested zero-force knockdown", a_actor->GetFormID());
-		}
-	}
-
 	// by the race's editor ID (mods rename them: TDC_DraugrRace), not its keywords: draugr and skeletons are both
 	// ActorTypeUndead. Skeletal horses, dragons and the rest have no person's bones. Falmer have a person's bones but
 	// stand hunched (their body is fitted to them: body/fit.cpp).

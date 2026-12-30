@@ -27,7 +27,7 @@ namespace
 		}
 		delirium::g_tasks = a_tasks;
 		delirium::g_pluginDir = a_pluginDir;
-		logger::info("Delirium VR Port (SSE v2.1.1 + v3.1 Backports) — Port v1.3 Beta 2 (A-EH) (build {} {})", __DATE__, __TIME__);
+		logger::info("Delirium VR Port (SSE v2.1.1 + v3.1 Backports) — Port v1.3 Beta 3 (A-EH) (build {} {})", __DATE__, __TIME__);
 		Engine::Get().LoadSettings();
 		return !a_dataLoaded || Engine::Get().Init();
 	}

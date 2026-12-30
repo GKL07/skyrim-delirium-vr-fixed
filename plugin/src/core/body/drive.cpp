@@ -683,7 +683,7 @@ namespace delirium
 		}
 
 		// Before overwriting with Delirium's pose, feed Skyrim's genuine raw animation pose into SetZeroPose (once per anim frame)
-		if (followAnimation_ && !a.knockQueued) {
+		if (!a.grasp.active && followAnimation_ && !a.knockQueued) {
 			bool haveAll = true;
 			for (std::size_t i = 0; i < 21; ++i) {
 				if (a.vrRefIdx[i] < 0) {
@@ -715,8 +715,8 @@ namespace delirium
 		const float w = std::clamp(a.blend * a.limbBlend, 0.0f, 1.0f);
 
 		// 1. Rotate and position NPC COM [COM ] (ragdoll root body 0 in animationToRagdollSkeletonMapper!) so
-		// PLANCK's root body matches Delirium's pelvis orientation and world position (not just translation!).
-		{
+		// During a grip PLANCK and HIGGS retain the root and all translations.
+		if (!a.grasp.active) {
 			float p[3]{}, q[4]{};
 			dl.nm_agent_get_part_transform(a.agent, 0, p, q);
 			if (!std::isfinite(p[0] + p[1] + p[2] + q[0] + q[1] + q[2] + q[3])) {
@@ -747,9 +747,13 @@ namespace delirium
 			}
 		}
 
+		auto selected = [&](std::size_t i) {
+			return rig_[i].write && a.vrRefIdx[i] >= 0 && a.vrRefIdx[i] < numPoses && !(a.severed & (1u << i)) &&
+			       (!a.grasp.active || (a.grasp.weight[i] > 0.0f && a.grasp.contacts.Free(static_cast<int>(i))));
+		};
 		// 2. Write each Delirium part's rotation into its animation bone local transform
 		for (std::size_t i = 0; i < 21; ++i) {
-			if (!rig_[i].write || a.vrRefIdx[i] < 0 || (a.severed & (1u << i))) {
+			if (!selected(i)) {
 				continue;
 			}
 			const int idx = a.vrRefIdx[i];
@@ -768,7 +772,15 @@ namespace delirium
 				}
 			}
 			float p[3]{}, q[4]{};
-			dl.nm_agent_get_part_transform(a.agent, static_cast<std::int32_t>(i), p, q);
+			if (a.grasp.active) {
+				const auto& target = a.grasp.pose[i];
+				q[0] = target.x;
+				q[1] = target.y;
+				q[2] = target.z;
+				q[3] = target.w;
+			} else {
+				dl.nm_agent_get_part_transform(a.agent, static_cast<std::int32_t>(i), p, q);
+			}
 			if (!std::isfinite(q[0] + q[1] + q[2] + q[3])) {
 				continue;
 			}
@@ -776,7 +788,8 @@ namespace delirium
 			const RE::NiMatrix3 want = ToMat(Mul({ q[0], q[1], q[2], q[3] }, rig_[i].offset));
 			const RE::NiMatrix3 ours = pRot.Transpose() * want;
 			auto&               loc = local[static_cast<std::size_t>(idx)];
-			loc.rotate = w >= 1.0f ? ours : ToMat(Slerp(FromMat(loc.rotate), FromMat(ours), w));
+			const float blend = a.grasp.active ? a.grasp.weight[i] : w;
+			loc.rotate = blend >= 1.0f ? ours : ToMat(Slerp(FromMat(loc.rotate), FromMat(ours), blend));
 			world[static_cast<std::size_t>(idx)] = (par >= 0 && par < numPoses) ? (world[static_cast<std::size_t>(par)] * loc) : (wfmT * loc);
 		}
 
@@ -794,9 +807,11 @@ namespace delirium
 			}
 			a.vrInjected.emplace_back(k, t);
 		};
-		commit(a.vrComIdx);
+		if (!a.grasp.active) {
+			commit(a.vrComIdx);
+		}
 		for (std::size_t i = 0; i < 21; ++i) {
-			if (rig_[i].write && a.vrRefIdx[i] >= 0 && !(a.severed & (1u << i))) {
+			if (selected(i)) {
 				commit(a.vrRefIdx[i]);
 			}
 		}
@@ -818,12 +833,17 @@ namespace delirium
 		if (!act) {
 			return;
 		}
-		// Instant HIGGS grab yield: never fight HIGGS's grab constraint for even a single physics substep
-		if (vrmods::HiggsHolds(a_actor)) {
-			return;
-		}
 		std::scoped_lock al(act->mtx);
 		if (act->released) {
+			return;
+		}
+		if (act->grasp.active) {
+			if (!a_after) {
+				DriveGrip(*act, a_actor, a_driver, a_dt, a_output);
+			}
+			return;
+		}
+		if (vrmods::HiggsHolds(a_actor)) {
 			return;
 		}
 		{

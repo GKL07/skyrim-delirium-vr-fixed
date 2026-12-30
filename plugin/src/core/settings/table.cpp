@@ -70,8 +70,8 @@ namespace delirium
 			// [Ragdoll]
 			B("Ragdoll", "bTakeOver", takeOver_, true, Reactions, P, "Take over Skyrim's ragdolls",
 				"Delirium takes over every living NPC Skyrim ragdolls (Fus Ro Dah, pushes, explosions, other mods) until the NPC gets up"),
-			B("Ragdoll", "bGrabToLift", grabToLift_, true, Reactions, P, "Lift on grab",
-				"With HIGGS and PLANCK, a grip can ragdoll a standing NPC without a tug. Turn off to leave pickup to other mods."),
+			B("Ragdoll", "bGripReactions", gripReactions_, true, Reactions, P, "React while held",
+				"With HIGGS and PLANCK, free hands reach toward a grip and feet seek support. Your grab mods decide when an NPC ragdolls."),
 			F("Ragdoll", "fTorqueGain", gain_, 0.95, kAny, Advanced, P, "Muscle strength", "Delirium's muscles on Skyrim's ragdoll bodies (1 = Delirium's own)"),
 			F("Ragdoll", "fMuscleDamping", muscleDamp_, 1.40, Range(0.2, 4.0), Advanced, P, "Muscle damping",
 				"Scales Delirium's muscle damping across all behaviours (1 = GTA IV default, 1.3-1.5 = natural human weight)"),

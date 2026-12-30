@@ -100,12 +100,12 @@ jobs:
           Copy-Item "plugin/data/Presets/*.ini" $presetsDir -Force
 
           New-Item -ItemType Directory -Force -Path "dist/out" | Out-Null
-          if ($env:GITHUB_REF -eq "refs/tags/v2.1.1-vr1.3-beta2-a-eh") {
-            $zipName = "Delirium-VR-Fixed-v1.3-Beta2-MO2-A-EH.zip"
+          if ($env:GITHUB_REF -eq "refs/tags/v2.1.1-vr1.3-beta3-a-eh") {
+            $zipName = "Delirium-VR-Fixed-v1.3-Beta3-MO2-A-EH.zip"
           } elseif ($env:GITHUB_REF -like "refs/tags/v*") {
             $zipName = "Delirium-VR-Fixed-MO2.zip"
           } else {
-            $zipName = "Delirium-VR-Fixed-v1.3-Beta2-MO2.zip"
+            $zipName = "Delirium-VR-Fixed-v1.3-Beta3-MO2.zip"
           }
           $zipPath = Join-Path $PWD "dist/out/$zipName"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
@@ -114,7 +114,7 @@ jobs:
       - name: Upload MO2 zip artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Delirium-VR-Fixed-v1.3-Beta2-MO2
+          name: Delirium-VR-Fixed-v1.3-Beta3-MO2
           path: dist/out/*.zip
           retention-days: 30
 
@@ -125,5 +125,5 @@ jobs:
           files: dist/out/*.zip
           generate_release_notes: true
           # Inspect the beta package before publishing. Keep the stable release as Latest.
-          draft: ${{ github.ref_name == 'v2.1.1-vr1.3-beta2-a-eh' }}
-          prerelease: ${{ github.ref_name == 'v2.1.1-vr1.3-beta2-a-eh' }}
+          draft: ${{ github.ref_name == 'v2.1.1-vr1.3-beta3-a-eh' }}
+          prerelease: ${{ github.ref_name == 'v2.1.1-vr1.3-beta3-a-eh' }}

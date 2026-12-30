@@ -7,6 +7,7 @@
 #include "body/stance.h"
 #include "reactions/env.h"
 #include "reactions/flight.h"
+#include "reactions/grasp.h"
 
 #include <SimpleIni.h>
 
@@ -116,7 +117,7 @@ namespace delirium
 		void Command(std::string_view a_line);  // main thread: a line of the command file (see Command in engine.cpp)
 		void Shutdown();                        // main thread, before the core is unloaded: let go of every NPC
 		void ReleaseAll(const char* a_why);     // let go of every NPC (loading screen)
-		void GrabToLift(RE::Actor* a_actor);  // main thread after a confirmed HIGGS grab
+		int GripPart(RE::Actor* a_actor, RE::NiObject* a_body, RE::NiObject* a_hand) const;
 		void NoKillMoves();  // [Deaths]: Skyrim's killmoves and kill cams off (Delirium plays the death)
 		void AfterAnimation(RE::Actor* a_actor, float a_delta);  // after Skyrim's animation update: steps the physics
 		void AfterPose(RE::Actor* a_actor, bool a_postPhysics);
@@ -180,6 +181,7 @@ namespace delirium
 			std::atomic<bool>                  dfDismembered{ false };
 			RE::ActorHandle                    actor;
 			NmAgent*                           agent{};
+			grasp::State                       grasp;  // hands/feet only during a grip and gentle set-down
 			std::shared_ptr<WorldPatch>        worldPatch;  // keeps world alive (shared across nearby NPCs)
 			NmWorld*                           world{};     // non-owning alias to worldPatch->world.get()
 			RE::NiPoint3                       origin;  // game units; physics works in metres from here
@@ -370,7 +372,10 @@ namespace delirium
 		bool                                 FreeCapSlot(RE::Actor* a_for);
 		void                                 ClearWorldCache();
 		std::shared_ptr<WorldPatch>          AcquireWorldPatch(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_center, const RE::NiPoint3* a_fixedOrigin, bool a_quiet);
-		std::shared_ptr<Active>              Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover = false, bool a_death = false, bool a_forDeath = false);
+		std::shared_ptr<Active>              Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover = false, bool a_death = false, bool a_forDeath = false, bool a_grip = false);
+		void TryGrip(RE::Actor* a_actor);
+		bool StepGrip(Active& a, RE::Actor* a_actor, float a_dt, bool a_holding);
+		void DriveGrip(Active& a, RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, void* a_output);
 		void TryTakeOver(RE::Actor* a_actor, bool a_dead);  // in Skyrim's ragdoll (or death ragdoll): Delirium takes the body over (or skips it)
 		void ForgetSkip(RE::Actor* a_actor);   // out of Skyrim's ragdoll: may be taken over next time
 		void InheritVelocity(Active& a);
@@ -573,7 +578,7 @@ namespace delirium
 		bool          trace_{ false };        // [Test] bTrace: verbose per-frame root/lead trace logs
 		int           tracks_{ 0 };
 		bool          collision_{ true };
-		bool          grabToLift_{ true };  // [Ragdoll] bGrabToLift
+		bool          gripReactions_{ true };  // [Ragdoll] bGripReactions
 		bool          takeOver_{ true };  // [Ragdoll] bTakeOver
 		float         gain_{ 0.95f };      // [Ragdoll] fTorqueGain
 		float         muscleDamp_{ 1.40f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)

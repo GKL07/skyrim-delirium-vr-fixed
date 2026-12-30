@@ -67,13 +67,16 @@ namespace delirium
 		return !AtActiveCap();
 	}
 
-	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover, bool a_death, bool a_forDeath)
+	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover, bool a_death, bool a_forDeath, bool a_grip)
 	{
-		const auto inHand = [&]() {
+		const auto blocked = [&]() {
+			if (a_grip) {
+				return !vrmods::HiggsHolds(a_actor) || !vrmods::Contacts(a_actor->GetFormID()).revision;
+			}
 			return vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs, a_takeover && !a_death);
 		};
-		if (inHand()) {
-			logger::info("{:08X}: held by HIGGS (or just let go), left alone", a_actor->GetFormID());
+		if (blocked()) {
+			logger::info("{:08X}: grip state changed or handoff pending, left alone", a_actor->GetFormID());
 			return nullptr;
 		}
 		auto* root = a_actor->Get3D(false);
@@ -110,7 +113,7 @@ namespace delirium
 		if (wasLocked) {
 			a_engineLock.lock();
 		}
-		if (inHand()) {
+		if (blocked()) {
 			return nullptr;  // a hand may have caught the actor while gathering the world patch
 		}
 		if (checkPlanck && nearPlayer && !hasPlanckBodies) {
@@ -145,6 +148,7 @@ namespace delirium
 		HookUpdate3D(a_actor);
 		auto act = std::make_shared<Active>();
 		act->formId = a_actor->GetFormID();
+		act->grasp.active = a_grip;
 		act->vrExpectPlanck = expectPlanck;
 		act->actor = a_actor->GetHandle();
 		act->root.reset(root);
@@ -251,7 +255,7 @@ namespace delirium
 				act->restPos[i] = Rot(Conj(rq[pa]), Sub(rp[i], rp[pa]));
 			}
 		}
-		dl.nm_agent_set_mode(act->agent, NM_MODE_LEAD);
+		dl.nm_agent_set_mode(act->agent, a_grip ? NM_MODE_FOLLOW : NM_MODE_LEAD);
 		// in the air (a fall, a jump) she goes in moving as her animation moved her: no stop dead. On the ground the
 		// balancer starts from a stand, and with a run's speed and its swinging limbs she fell to any blow (seen: a 20
 		// damage spell on a runner, down in 0.3 s): she keeps [Test] fCarrySpeed of her travel, the whole body as one
@@ -587,14 +591,14 @@ namespace delirium
 		}
 		a.sky.weighed.clear();
 		if (auto act = a.actor.get()) {
-			if (!act->IsDead() && !act->IsInCombat() && g_tasks && (a.knockQueued || a.takeover || (act->GetPosition() - a.origin).Length() > 100.0f)) {
+			if (!a.grasp.active && !act->IsDead() && !act->IsInCombat() && g_tasks && (a.knockQueued || a.takeover || (act->GetPosition() - a.origin).Length() > 100.0f)) {
 				g_tasks->AddTask([h = a.actor]() {
 					if (auto a2 = h.get(); a2 && !a2->IsDead() && !a2->IsInCombat()) {
 						ResetActorAI(a2.get());
 					}
 				});
 			}
-			if (act->IsInRagdollState()) {
+			if (act->IsInRagdollState() && (!a.grasp.active || (a.grasp.recovering && a.grasp.recoveryAge >= 0.70f))) {
 				std::scoped_lock sl(skipLock_);
 				releasedAt_[act->GetFormID()] = std::chrono::steady_clock::now();
 				skip_.insert(act->GetFormID());  // still in Skyrim's ragdoll (its get-up, or F2): not taken over again

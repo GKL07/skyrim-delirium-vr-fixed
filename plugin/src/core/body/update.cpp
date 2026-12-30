@@ -94,6 +94,9 @@ namespace delirium
 			return;
 		}
 		auto& a = *act;
+		if (a.grasp.active) {
+			return;
+		}
 		auto* top = a_actor->Get3D(false);
 		if (!top || !Same3D(a, a_actor)) {
 			return;  // a new 3D: our bones are the old one's (AfterAnimation lets her go)
@@ -215,6 +218,9 @@ namespace delirium
 			Meet(a_actor);
 		}
 		if (vrTakeOver_ && takeOver_ && ready_ && !a_actor->IsPlayerRef()) {
+			if (gripReactions_ && vrmods::Tracked(a_actor->GetFormID())) {
+				TryGrip(a_actor);
+			}
 			if (a_actor->IsInRagdollState()) {
 				TryTakeOver(a_actor, a_actor->IsDead());
 			} else if (g_skip.load(std::memory_order_relaxed) != 0) {
@@ -251,12 +257,17 @@ namespace delirium
 				ReleaseActive(a, "her 3D was replaced (a script: outfit, disable / enable, a scene)");
 				return;
 			}
-			if (vrmods::HiggsHolds(a_actor)) {
-				// the player's hand has her (HIGGS; PLANCK ragdolls her for it): the grab drives the body. Not skipped
-				// afterwards, so a body that is thrown is Delirium's again
-				const auto id = a.formId;
+			const bool holding = vrmods::HiggsHolds(a_actor);
+			if (a.grasp.active) {
+				if (!StepGrip(a, a_actor, a_delta, holding)) {
+					ReleaseActive(a, "grip ended");
+				}
+				return;
+			}
+			if (holding) {
+				// Retire the previous reaction. A fresh FOLLOW character can join the grip next frame.
 				ReleaseActive(a, "grabbed by HIGGS");
-				UnmarkSkipped(id);
+				UnmarkSkipped(a.formId);
 				return;
 			}
 			if (a.death && !a_actor->IsDead()) {
@@ -1125,7 +1136,7 @@ namespace delirium
 		const bool higgsHeld = vrmods::HiggsHolds(a_actor);
 		{
 			++a.poses;
-			if (higgsHeld) {
+			if (higgsHeld || a.grasp.active) {
 				Unshow(a);
 				return;
 			}
