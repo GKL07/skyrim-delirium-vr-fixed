@@ -61,7 +61,7 @@ namespace delirium
 		{
 			static constexpr std::pair<std::string_view, const char*> kWords[]{ { "melee", "melee hits" }, { "arrow", "arrows" }, { "spell", "spells" },
 				{ "blast", "explosions" }, { "stagger", "staggers, no hit" }, { "knock", "knocked down by Skyrim" }, { "shout", "shouts" },
-				{ "bump", "run into" }, { "other", "anything else" }, { "frost", "frost" }, { "fire", "fire" }, { "shock", "shock" }, { "magic", "other magic" },
+				{ "bump", "run into" }, { "horse", "mount collision" }, { "other", "anything else" }, { "frost", "frost" }, { "fire", "fire" }, { "shock", "shock" }, { "magic", "other magic" },
 				{ "light", "light" }, { "heavy", "heavy" }, { "lethal", "killing blow" }, { "far", "far (high fall)" }, { "held", "after dying standing" },
 				{ "word1", "1st word (Fus)" }, { "word2", "2nd word (Fus Ro)" }, { "word3", "3rd word (Fus Ro Dah)" } };
 			if (a_key.find(".stagger.light") != std::string_view::npos) {
@@ -103,6 +103,9 @@ namespace delirium
 			if (has("bump")) {
 				out += "Run into: you (or anyone) sprinting or running into the NPC, in place of Skyrim's stumble. They still step out of the way.\n";
 			}
+			if (has("horse")) {
+				out += "A fast mount catches the torso. Glancing bumps still use stand.bump.\n";
+			}
 			if (has("light")) {
 				out += has("stagger") ? "Weak: the stagger pushes under Flinch below (Melee, Fine tuning). Most block recoils.\n"
 				                      : "Light: the blow pushes under Flinch below (Melee, Fine tuning).\n";
@@ -143,6 +146,8 @@ namespace delirium
 				}
 			} else if (p == "fly") {
 				out.push_back("fly.far");
+				out.push_back("fly.horse");
+				out.push_back("fly.horse.far");
 				std::vector<std::string> what(std::begin(kTypes), std::end(kTypes));
 				for (const char* e : kElements) {
 					if (std::find(what.begin(), what.end(), e) == what.end()) {

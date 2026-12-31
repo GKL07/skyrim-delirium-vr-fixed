@@ -1,11 +1,50 @@
-// Off a ledge on her own: an NPC that drops more than [Falls] fHighFallDrop m (Skyrim's character controller in the
-// air) is taken into Delirium mid-air, moving as she fell (no-snap entry, body/takeover.cpp), and falls with its
-// highFall (arms out, legs ready, its own catch). On the ground the landing hands her to Skyrim's ragdoll and its
-// get-up, as a throw does (body/update.cpp). Skyrim still deals its own fall damage.
+// Mid-air takeovers and the shared handoff to Skyrim's physical ragdoll.
 #include "shared.h"
 
 namespace delirium
 {
+	// Run Skyrim's transition on the main thread. Never add a second impulse:
+	// the first physics drive supplies the existing per-part momentum once.
+	void Engine::QueueKnock(Active& a, RE::Actor* a_actor, RE::NiPoint3 a_direction)
+	{
+		if (a.knockQueued || a.death || !g_tasks) {
+			return;
+		}
+		a.knockQueued = true;
+		a.vrExpectPlanck = false;
+		if (a.flying || a.ragdolled || a_actor->IsInRagdollState()) {
+			a.vrPlanckDriven = false;
+		}
+		FreeCombat(a);
+		StopEnv(a, true);
+		// A handle alone could refer to a later reaction after a grab, release or reload.
+		std::weak_ptr<Active> queued = FindActive(a_actor);
+		g_tasks->AddTask([h = a.actor, queued, a_direction]() {
+			auto self = h.get();
+			auto pending = queued.lock();
+			auto& engine = Engine::Get();
+			if (!self || !pending || pending->released || engine.FindActive(self.get()) != pending ||
+				self->IsDisabled() || self->IsDead() || self->Get3D(false) != pending->root.get() ||
+				self->IsInRagdollState() || self->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal ||
+				vrmods::HiggsHolds(self.get()) || vrmods::HiggsHeldRecently(self.get(), kAfterHiggs)) {
+				return;
+			}
+			if (auto* proc = self->GetActorRuntimeData().currentProcess) {
+				// Preserve the existing exception for enabled creature races.
+				auto* race = self->GetRace();
+				const bool lift = race && race->data.flags.any(RE::RACE_DATA::Flag::kNoKnockdowns) && engine.Creature(self.get());
+				if (lift) {
+					race->data.flags.reset(RE::RACE_DATA::Flag::kNoKnockdowns);
+				}
+				proc->KnockExplosion(self.get(), KnockSource(self.get(), a_direction), 0.0f);
+				if (lift) {
+					race->data.flags.set(RE::RACE_DATA::Flag::kNoKnockdowns);
+				}
+				logger::info("{:08X}: requested Skyrim ragdoll (zero force)", self->GetFormID());
+			}
+		});
+	}
+
 	void Engine::WatchFall(RE::Actor* a_actor)
 	{
 		if (a_actor->IsPlayerRef() || a_actor->IsInRagdollState() || a_actor->IsDead()) {
@@ -40,9 +79,7 @@ namespace delirium
 			return;
 		}
 		logger::info("{:08X} '{}': falling {:.1f} m so far ({:.2f} s in the air, vz {:.1f} m/s): high fall", id, a_actor->GetName(), drop, cc->fallTime, vz);
-		// Pass a_forDeath=true so cliff falls work at any distance and don't lock into upright PLANCK mode.
-		// Keep a.knockQueued = false so Delirium drives the full highFall trajectory in LEAD mode until LedgeLanded(a),
-		// matching original VR and SE v3.1 (firing KnockExplosion mid-air kills momentum and snaps out of highFall).
+		// A falling controller can be outside PLANCK's upright activation radius.
 		std::unique_lock<std::recursive_mutex> al;
 		auto                                   act = Activate(a_actor, al, l, false, false, true);
 		if (!act) {
@@ -70,6 +107,9 @@ namespace delirium
 		a.writheOomph = std::clamp(drop / 10.0f, 0.0f, 1.0f);
 		a.writheElement = -1;
 		Reacting(a);
+		if (REL::Module::IsVR()) {
+			QueueKnock(a, a_actor, { vel.x, vel.y, 0.0f });
+		}
 	}
 
 	bool Engine::LedgeLanded(const Active& a) const

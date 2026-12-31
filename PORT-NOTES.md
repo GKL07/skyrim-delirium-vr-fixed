@@ -27,7 +27,7 @@ All checked against a decrypted copy of the 1.4.15 exe with capstone, and every 
 ## VR-specific changes
 
 - Hooks chain after other mods' hooks at the same call (PLANCK patches driveToPose and the get-up check first).
-- HIGGS controls the gripped body. Beta 3 can drive free limbs while held. Normal ragdoll takeover waits 0.6 s after a drop unless a stable throw is detected.
+- HIGGS controls the gripped body. Beta 4 pauses all held reactions. Normal ragdoll takeover waits 0.6 s after a drop unless a stable throw is detected.
 - HIGGS saves a body's inertia on grab and writes it back on drop. If Delirium had scaled it, HIGGS wrote the scaled
   value back and every grab compounded it until the physics exploded. Delirium now keeps each body's original
   inertia and mass from first sight and restores them after a HIGGS drop.
@@ -38,7 +38,7 @@ All checked against a decrypted copy of the 1.4.15 exe with capstone, and every 
 - No Delirium death on essential / protected NPCs (Skyrim doesn't let them die; e.g. training dummies).
 - Collision-filter restore only clears Delirium's own bits (keeps HIGGS/PLANCK changes).
 - Present hook skipped on VR (the swap chain is the desktop mirror; it crashed with Community Shaders' Streamline proxy).
-- `NiSkinInstance::lock` doesn't exist on VR: poses are published without it (possible one-frame tear, none seen).
+- VR leaves skin transforms bound to Skyrim's live skeleton. The separate skin pose is limited to the flat runtime.
 - The flat floor is kept when the collision patch is re-gathered with 0 triangles (bodies fell through; also upstream).
 
 ## Open issues
@@ -76,22 +76,22 @@ Beta 2 introduced automatic knockdown on the first grip. Beta 3 removes that exp
 - Throws inherited from Havok use speed in all three axes. The `fly.knock` and `fly.knock.far` rules control their opening poses. A short arc predicts a wall or floor impact and directs bracing toward it. A wall brace can be followed by a floor brace. The inherited velocity is applied only once.
 - A living NPC needs to slow down near a surface or settle after a descent before the ground reaction begins. An eight-second fallback covers missing geometry. Faster descents can extend the reaction within the existing `[Down]` settings. Skyrim still handles fall damage.
 
-## A-EH Beta 3 — held reactions and supported release
+## A-EH Beta 4 — horse impacts and VR ragdoll handoff
 
-Keep both `[Ragdoll] bTakeOver=1` and `bGripReactions=1` enabled. Install HIGGS and PLANCK. The held reaction requires the HIGGS rigid-body interface (build 1060000 or later) and a mapped adult humanoid skeleton. A missing grip target, another player grip still being identified, or an unsupported character leaves the physical hold to the VR mods. Set `bGripReactions=0` to disable these reactions while retaining the throw and fall changes.
-
-- The first grab never requests a knockdown. A main-thread task records the held part, then Delirium follows the live pose in FOLLOW mode. It leaves the root, the grabbed limb and the player's hand constraint alone. Upright actors send selected pose rotations through PLANCK. After another mod ragdolls the actor, Delirium applies limited angular corrections to free bodies.
-- Free hands reach toward the held area. A neck, head or high chest contact near the neck gives each hand a separate target on its side of the collar. HIGGS retains full control of either arm you are holding. These are reaching poses without finger locks or a second physical constraint.
-- Each leg checks the floor at its current foot and at a potential step under the moving center of mass. The character can extend a leg within roughly 24 cm of normal reach. A projected step over a ledge cannot establish support by itself.
-- A gentle release requires a slow, upright character with a foot near walkable ground for at least 45 ms. The arms lower and support fades over 0.7 s for a standing NPC. An already ragdolled NPC gets up to 3 s of support, yielding when Skyrim starts its get-up. Losing support, moving fast or tipping over ends the attempt. Skyrim and PLANCK still decide the outcome of a true knockdown.
+- Capture horizontal velocities and contact direction during Skyrim's big bump event. Resolve a rider to the mount. A horse or other mount moving at least 6 m/s must travel toward the NPC at 2.5 m/s or more, with at least 3.5 m/s of relative closing speed. Approaching a stationary mount or running alongside one cannot trigger a charge.
+- A solid hit gives a low forward velocity change, capped at 6.2 m/s horizontally and 1.15 m/s upward. An off-center chest impulse turns the torso toward the direction of impact. The existing flight and landing systems handle bracing and recovery. No extra damage is applied. `[Bump] fPush` scales the response around 50. `[Reactions] fly.horse` sets the opening behavior.
+- The former VR ledge transition stopped feeding PLANCK, then drew a separate skin pose until landing. Rigid equipment could stay on the original skeleton. In Beta 4 the VR renderer never redirects skin transforms. PLANCK supplies upright poses at any distance where the active ragdoll is available. Otherwise an upright reaction may be skipped.
+- Both falling from a ledge and stumbling over one request Skyrim's ragdoll at the start of the fall. A launch hands off its per-part velocities once. An inherited throw uses the velocities Skyrim already has. The native pose remains visible through calibration, pinned deaths and recovery. If the driver or linked bodies change, Delirium stops driving them. A missing handoff times out after 0.75 s.
 
 ### What to try in VR
 
-On a test save, grip a standing adult NPC without tugging, then tug using your usual mod. Compare a shoulder grip with a neck grip. Hold one arm as well and check that only the free hand reaches. Lower the feet onto solid ground and pause briefly before releasing. Repeat over a ledge and with a fast throw. Check for normal get-up, no hand snapping and no displacement of the controller. In `SkyrimDeliriumCore.log`, look for `rig part`, `following HIGGS grip` and `supported set-down`.
+1. Ride a normal horse or Arvak into a standing NPC at a walk, at a gallop head-on and then past each shoulder. Compare a normal sprint on foot. Check for one reaction per contact. A hard mounted hit logs `horse charge` with the mount and closing speeds. No big bump event means the feature cannot trigger.
+2. Strike an armed guard near a drop, then try a throw and a death on the feet. Watch the sword, shield, bow and quiver through the descent, landing and get-up. Equipment still attached to the actor should follow the same skeleton. Look for `requested Skyrim ragdoll (zero force)` before landing and no `shown: ... poses drawn` entries from VR.
+3. Grab and release an NPC, then repeat with a tug. Check that your grab mods decide when they go down. Compare a slow release with throwing them. Catch a falling NPC again to check that queued movement yields to HIGGS.
 
-Run `tools/check-response.sh` for offline checks of both hands on the bundled character, two-hand exclusions, foot reach, set-down timing, release speeds and the SDK's FOLLOW muscle outputs at 45, 60, 90 and 120 Hz. These tests cannot verify HIGGS contact mapping or the in-game Havok solver.
+Run `tools/check-response.sh` with the SDK described above. The check exercises the rig at 45, 60, 90 and 120 Hz, the VR pose selection logic, changed or removed bodies, two-hand release timing and standing impacts. Skyrim's hooks, Havok and headset rendering still need in-game testing.
 
 ### Bookmarked experiments
 
-- **Automatic pickup without a tug.** Beta 2 knocked down NPCs on any grip. The option and its knockdown code are removed. An old `bGrabToLift=1` override has no effect. A future version could distinguish deliberate lifting from ordinary contact.
-- **Physical wrist clasp.** The NPC now reaches to the held area. A physical link to the player's wrist remains deferred until release, tracking loss and simultaneous grabs can be tested in VR.
+- [Beta 3 held reactions and assisted set-downs](https://github.com/GKL07/skyrim-delirium-vr-fixed/tree/v2.1.1-vr1.3-beta3-a-eh/plugin/src/core/reactions) could make feet feel stuck. The code and tests remain in that tag. Revisit reaching with both hands, footing and a physical wrist clasp only after testing free movement during a hold.
+- Beta 2's automatic pickup could cause immediate ragdoll on ordinary grips. Neither `bGrabToLift` nor `bGripReactions` is read in Beta 4.

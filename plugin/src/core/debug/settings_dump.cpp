@@ -30,7 +30,6 @@ namespace delirium
 		i("Collision.iMaxTriangles", static_cast<long long>(colMaxTris_));
 		i("Performance.iMaxActive", maxActive_);
 		b("Ragdoll.bTakeOver", takeOver_);
-		b("Ragdoll.bGripReactions", gripReactions_);
 		f("Ragdoll.fTorqueGain", gain_);
 		f("Ragdoll.fMuscleDamping", muscleDamp_);
 		f("Ragdoll.fPassiveDamping", passiveDamp_);

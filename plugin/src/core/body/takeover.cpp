@@ -67,32 +67,22 @@ namespace delirium
 		return !AtActiveCap();
 	}
 
-	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover, bool a_death, bool a_forDeath, bool a_grip)
+	std::shared_ptr<Engine::Active> Engine::Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover, bool a_death, bool a_nativeFall)
 	{
-		const auto blocked = [&]() {
-			if (a_grip) {
-				return !vrmods::HiggsHolds(a_actor) || !vrmods::Contacts(a_actor->GetFormID()).revision;
-			}
+		const auto inHand = [&]() {
 			return vrmods::HiggsHolds(a_actor) || vrmods::HiggsHeldRecently(a_actor, kAfterHiggs, a_takeover && !a_death);
 		};
-		if (blocked()) {
-			logger::info("{:08X}: grip state changed or handoff pending, left alone", a_actor->GetFormID());
+		if (inHand()) {
+			logger::info("{:08X}: held by HIGGS (or just let go), left alone", a_actor->GetFormID());
 			return nullptr;
 		}
 		auto* root = a_actor->Get3D(false);
 		if (!root) {
 			return nullptr;
 		}
-		const bool checkPlanck = !a_takeover && !a_death && !a_forDeath && !a_actor->IsInRagdollState() && vrmods::Planck();
-		bool       nearPlayer = false;
-		if (checkPlanck) {
-			nearPlayer = true;
-			if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
-				// Require PLANCK's active ragdoll within close VR melee/grab distance (12 m) so nearby upright NPCs
-				// stay 100% locked to VR hands/weapons/hitboxes, while distant archers/enemies (>12 m) still react.
-				nearPlayer = (a_actor->GetPosition() - pc->GetPosition()).Length() * kUnit < 12.0f;
-			}
-		}
+		const bool checkPlanck = !a_takeover && !a_death && !a_nativeFall && !a_actor->IsInRagdollState() && vrmods::Planck();
+		// PLANCK may remove an upright ragdoll at any distance. Never replace it
+		// with a separately drawn actor. A real knockdown can create its own bodies.
 		auto*              cell = a_actor->GetParentCell();
 		const RE::NiPoint3 actorPos = a_actor->GetPosition();
 		// CRITICAL: release lock_ BEFORE calling world::HasBodiesInWorld (acquires BSAnimationGraphManager::updateLock
@@ -104,7 +94,7 @@ namespace delirium
 		if (wasLocked) {
 			a_engineLock.unlock();
 		}
-		if (checkPlanck && nearPlayer) {
+		if (checkPlanck) {
 			hasPlanckBodies = world::HasBodiesInWorld(a_actor);
 		}
 		if (hasPlanckBodies) {
@@ -113,10 +103,10 @@ namespace delirium
 		if (wasLocked) {
 			a_engineLock.lock();
 		}
-		if (blocked()) {
+		if (inHand()) {
 			return nullptr;  // a hand may have caught the actor while gathering the world patch
 		}
-		if (checkPlanck && nearPlayer && !hasPlanckBodies) {
+		if (checkPlanck && !hasPlanckBodies) {
 			logger::info("{:08X} '{}': upright activation skipped (PLANCK active ragdoll not in Havok world)",
 				a_actor->GetFormID(), a_actor->GetName());
 			return nullptr;
@@ -144,12 +134,10 @@ namespace delirium
 			logger::info("{:08X}: active limit ({}) reached, left to Skyrim", a_actor->GetFormID(), maxActive_);
 			return nullptr;
 		}
-		const bool expectPlanck = checkPlanck && nearPlayer;
 		HookUpdate3D(a_actor);
 		auto act = std::make_shared<Active>();
 		act->formId = a_actor->GetFormID();
-		act->grasp.active = a_grip;
-		act->vrExpectPlanck = expectPlanck;
+		act->vrExpectPlanck = checkPlanck;
 		act->actor = a_actor->GetHandle();
 		act->root.reset(root);
 		auto* race = a_actor->GetRace();
@@ -255,7 +243,7 @@ namespace delirium
 				act->restPos[i] = Rot(Conj(rq[pa]), Sub(rp[i], rp[pa]));
 			}
 		}
-		dl.nm_agent_set_mode(act->agent, a_grip ? NM_MODE_FOLLOW : NM_MODE_LEAD);
+		dl.nm_agent_set_mode(act->agent, NM_MODE_LEAD);
 		// in the air (a fall, a jump) she goes in moving as her animation moved her: no stop dead. On the ground the
 		// balancer starts from a stand, and with a run's speed and its swinging limbs she fell to any blow (seen: a 20
 		// damage spell on a runner, down in 0.3 s): she keeps [Test] fCarrySpeed of her travel, the whole body as one
@@ -591,14 +579,15 @@ namespace delirium
 		}
 		a.sky.weighed.clear();
 		if (auto act = a.actor.get()) {
-			if (!a.grasp.active && !act->IsDead() && !act->IsInCombat() && g_tasks && (a.knockQueued || a.takeover || (act->GetPosition() - a.origin).Length() > 100.0f)) {
+			if (!act->IsDead() && !act->IsInCombat() && g_tasks && (a.knockQueued || a.takeover || (act->GetPosition() - a.origin).Length() > 100.0f)) {
 				g_tasks->AddTask([h = a.actor]() {
-					if (auto a2 = h.get(); a2 && !a2->IsDead() && !a2->IsInCombat()) {
+					if (auto a2 = h.get(); a2 && !a2->IsDead() && !a2->IsInCombat() &&
+						!vrmods::HiggsHolds(a2.get()) && !vrmods::HiggsHeldRecently(a2.get(), kAfterHiggs)) {
 						ResetActorAI(a2.get());
 					}
 				});
 			}
-			if (act->IsInRagdollState() && (!a.grasp.active || (a.grasp.recovering && a.grasp.recoveryAge >= a.grasp.recoveryLimit))) {
+			if (act->IsInRagdollState()) {
 				std::scoped_lock sl(skipLock_);
 				releasedAt_[act->GetFormID()] = std::chrono::steady_clock::now();
 				skip_.insert(act->GetFormID());  // still in Skyrim's ragdoll (its get-up, or F2): not taken over again
@@ -619,7 +608,13 @@ namespace delirium
 	void Engine::TryTakeOver(RE::Actor* a_actor, bool a_dead)
 	{
 		const auto id = a_actor->GetFormID();
-		if (FindActive(a_actor) || IsSkipped(id)) {
+		if (FindActive(a_actor)) {
+			return;
+		}
+		if (IsSkipped(id)) {
+			if (!a_dead && vrmods::HiggsHolds(a_actor)) {
+				UnmarkSkipped(id);  // a fresh throw can take over after the final hand lets go
+			}
 			return;
 		}
 		std::unique_lock l(lock_);

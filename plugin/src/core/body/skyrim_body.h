@@ -3,6 +3,7 @@
 #pragma once
 
 #include "vec.h"
+#include <RE/H/hkRefPtr.h>
 
 namespace delirium
 {
@@ -37,7 +38,7 @@ namespace delirium
 
 	struct SkyrimBody
 	{
-		RE::hkbRagdollDriver*               driver{};
+		RE::hkRefPtr<RE::hkbRagdollDriver> driver;  // held between the driver callback and calibration
 		std::vector<BodyLink>               bodies;      // filled by Engine::Calibrate
 		bool                                linked{};    // bodies is filled: we know how each body sits on Delirium's parts
 		std::array<int, 21>                 partBody{};  // the body (index in bodies) each part's drive goes to
@@ -58,6 +59,7 @@ namespace delirium
 		float DriveToTargets(float a_dt, float a_age);
 		// Skyrim's own driver has run: our velocities go back on. Returns how far it had changed them
 		Far Reapply();
+		[[nodiscard]] bool StillLinked() const;
 		[[nodiscard]] bool InWorld() const;  // any of her ragdoll bodies is in a Havok world
 	};
 }

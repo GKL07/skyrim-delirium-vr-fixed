@@ -7,7 +7,7 @@
 #include "body/stance.h"
 #include "reactions/env.h"
 #include "reactions/flight.h"
-#include "reactions/grasp.h"
+#include "reactions/impact.h"
 
 #include <SimpleIni.h>
 
@@ -117,7 +117,6 @@ namespace delirium
 		void Command(std::string_view a_line);  // main thread: a line of the command file (see Command in engine.cpp)
 		void Shutdown();                        // main thread, before the core is unloaded: let go of every NPC
 		void ReleaseAll(const char* a_why);     // let go of every NPC (loading screen)
-		int GripPart(RE::Actor* a_actor, RE::NiObject* a_body, RE::NiObject* a_hand) const;
 		void NoKillMoves();  // [Deaths]: Skyrim's killmoves and kill cams off (Delirium plays the death)
 		void AfterAnimation(RE::Actor* a_actor, float a_delta);  // after Skyrim's animation update: steps the physics
 		void AfterPose(RE::Actor* a_actor, bool a_postPhysics);
@@ -138,7 +137,7 @@ namespace delirium
 		// someone ran into her hard (Skyrim's big bump, before it): true when Delirium plays it (Bump, a frame later) in
 		// place of Skyrim's stumble
 		bool OnBump(RE::Actor* a_target, RE::Actor* a_bumper);
-		void Bump(RE::Actor* a_target, RE::Actor* a_bumper);  // main thread
+		void Bump(RE::Actor* a_target, RE::Actor* a_bumper, const impact::Contact& a_contact);  // main thread
 		// body meets body ([Bodies], reactions/bodies.cpp). Every animation update, before her own: a standing NPC's
 		// ragdoll bodies go into Skyrim's Havok world (body/world.cpp), and a body that comes at one of them hard enough
 		// (a ragdolled one, or one Delirium has on its feet) is a blow on her
@@ -181,7 +180,6 @@ namespace delirium
 			std::atomic<bool>                  dfDismembered{ false };
 			RE::ActorHandle                    actor;
 			NmAgent*                           agent{};
-			grasp::State                       grasp;  // hands/feet only during a grip and gentle set-down
 			std::shared_ptr<WorldPatch>        worldPatch;  // keeps world alive (shared across nearby NPCs)
 			NmWorld*                           world{};     // non-owning alias to worldPatch->world.get()
 			RE::NiPoint3                       origin;  // game units; physics works in metres from here
@@ -372,10 +370,7 @@ namespace delirium
 		bool                                 FreeCapSlot(RE::Actor* a_for);
 		void                                 ClearWorldCache();
 		std::shared_ptr<WorldPatch>          AcquireWorldPatch(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_center, const RE::NiPoint3* a_fixedOrigin, bool a_quiet);
-		std::shared_ptr<Active>              Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover = false, bool a_death = false, bool a_forDeath = false, bool a_grip = false);
-		void TryGrip(RE::Actor* a_actor);
-		bool StepGrip(Active& a, RE::Actor* a_actor, float a_dt, bool a_holding);
-		void DriveGrip(Active& a, RE::Actor* a_actor, RE::hkbRagdollDriver* a_driver, float a_dt, void* a_output);
+		std::shared_ptr<Active>              Activate(RE::Actor* a_actor, std::unique_lock<std::recursive_mutex>& a_actorLock, std::unique_lock<std::recursive_mutex>& a_engineLock, bool a_takeover = false, bool a_death = false, bool a_nativeFall = false);
 		void TryTakeOver(RE::Actor* a_actor, bool a_dead);  // in Skyrim's ragdoll (or death ragdoll): Delirium takes the body over (or skips it)
 		void ForgetSkip(RE::Actor* a_actor);   // out of Skyrim's ragdoll: may be taken over next time
 		void InheritVelocity(Active& a);
@@ -420,12 +415,13 @@ namespace delirium
 			bool         melee{};        // a weapon blow (or the stagger it makes): its oomph is from how much harder than a plain blow
 			bool         stagger{};      // Skyrim staggered her with it: on her feet it pushes up to [Stagger] fMaxPush
 			int          type{ 0 };      // BlowType: its row in the reaction table
+			float        chestOffset{};  // signed lateral offset in metres for a passing mount
 			bool         inherited{};    // fly: she already moves (Skyrim's own knock, taken over): no velocity or tumble of ours
 			int          word{};         // a shout's words, 1-3 (its rows: stand.shout.word1-3); 0: not a shout
 		};
 		// the reaction table ([Reactions]): a blow's phase, type and strength pick one rule, a base behaviour and its layers
-		enum BlowType : int { kBlowOther, kBlowMelee, kBlowArrow, kBlowSpell, kBlowBlast, kBlowStagger, kBlowKnock, kBlowShout, kBlowBump };
-		static const char* TypeName(int a_type);  // other, melee, arrow, spell, blast, stagger, knock, shout, bump
+		enum BlowType : int { kBlowOther, kBlowMelee, kBlowArrow, kBlowSpell, kBlowBlast, kBlowStagger, kBlowKnock, kBlowShout, kBlowBump, kBlowHorse };
+		static const char* TypeName(int a_type);  // other, melee, arrow, spell, blast, stagger, knock, shout, bump, horse
 		void               Knocked(Active& a, const V3& a_vel);  // Skyrim knocked her down itself (a shout, a trap, a script): her reaction
 		struct Rule
 		{
@@ -494,6 +490,7 @@ namespace delirium
 		void StopChill(Active& a);
 		// a channelled spell (Flames, Frostbite, Sparks): no shot, only the element's reaction while it keeps hitting
 		void Channel(Active& a, RE::Actor* a_actor, const RE::NiPoint3& a_vel, int a_kind);
+		void QueueKnock(Active& a, RE::Actor* a_actor, RE::NiPoint3 a_direction);
 		void WatchFall(RE::Actor* a_actor);         // reactions/falls.cpp: every NPC not in Delirium, each frame
 		bool LedgeLanded(const Active& a) const;    // her own drop is over
 		int  NearestPart(const Active& a, const float* a_at) const;  // the part closest to a point (Delirium's frame)
@@ -578,7 +575,6 @@ namespace delirium
 		bool          trace_{ false };        // [Test] bTrace: verbose per-frame root/lead trace logs
 		int           tracks_{ 0 };
 		bool          collision_{ true };
-		bool          gripReactions_{ true };  // [Ragdoll] bGripReactions
 		bool          takeOver_{ true };  // [Ragdoll] bTakeOver
 		float         gain_{ 0.95f };      // [Ragdoll] fTorqueGain
 		float         muscleDamp_{ 1.40f };   // [Ragdoll] fMuscleDamping: scales Delirium muscle damping (>1 = heavier, less springy)

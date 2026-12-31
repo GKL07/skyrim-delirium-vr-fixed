@@ -1,5 +1,6 @@
 // Every frame: after the animation (the physics steps), after the root move, after the pose.
 #include "shared.h"
+#include "pose_policy.h"
 
 namespace delirium
 {
@@ -25,6 +26,12 @@ namespace delirium
 				}
 			}
 			return had;
+		}
+
+		template <class A>
+		bool NativePose(const A& a, RE::Actor* actor)
+		{
+			return pose::Native(a, REL::Module::IsVR(), vrmods::Planck(), actor->IsInRagdollState());
 		}
 
 		// still the 3D she was taken on (Active::root): else every bone we hold is the old one's
@@ -94,8 +101,8 @@ namespace delirium
 			return;
 		}
 		auto& a = *act;
-		if (a.grasp.active) {
-			return;
+		if (NativePose(a, a_actor)) {
+			return;  // no secondary COM correction after Skyrim moves its skeleton
 		}
 		auto* top = a_actor->Get3D(false);
 		if (!top || !Same3D(a, a_actor)) {
@@ -218,9 +225,6 @@ namespace delirium
 			Meet(a_actor);
 		}
 		if (vrTakeOver_ && takeOver_ && ready_ && !a_actor->IsPlayerRef()) {
-			if (gripReactions_ && vrmods::Tracked(a_actor->GetFormID())) {
-				TryGrip(a_actor);
-			}
 			if (a_actor->IsInRagdollState()) {
 				TryTakeOver(a_actor, a_actor->IsDead());
 			} else if (g_skip.load(std::memory_order_relaxed) != 0) {
@@ -257,17 +261,12 @@ namespace delirium
 				ReleaseActive(a, "her 3D was replaced (a script: outfit, disable / enable, a scene)");
 				return;
 			}
-			const bool holding = vrmods::HiggsHolds(a_actor);
-			if (a.grasp.active) {
-				if (!StepGrip(a, a_actor, a_delta, holding)) {
-					ReleaseActive(a, "grip ended");
-				}
-				return;
-			}
-			if (holding) {
-				// Retire the previous reaction. A fresh FOLLOW character can join the grip next frame.
+			if (vrmods::HiggsHolds(a_actor)) {
+				// the player's hand has her (HIGGS; PLANCK ragdolls her for it): the grab drives the body. Not skipped
+				// afterwards, so a body that is thrown is Delirium's again
+				const auto id = a.formId;
 				ReleaseActive(a, "grabbed by HIGGS");
-				UnmarkSkipped(a.formId);
+				UnmarkSkipped(id);
 				return;
 			}
 			if (a.death && !a_actor->IsDead()) {
@@ -290,8 +289,7 @@ namespace delirium
 						}
 					}
 				}
-				// Skyrim's death ragdoll turns on immediately when an actor dies (even mid-air); TorqueMode takes over
-				// cleanly after the 0.15 s velocity-transfer LeadIn so Havok carries the full airborne arc and weapons.
+				// Skyrim creates the death ragdoll, even mid-air. Transfer momentum on calibration.
 				a.knockQueued = true;
 				a.vrExpectPlanck = false;
 				a.vrPlanckDriven = false;
@@ -358,15 +356,12 @@ namespace delirium
 			++a.calls;
 			a.dtSum += a_delta;
 			a.age += dt;
-			// VR with PLANCK: upright living NPCs near the player must stay driven by PLANCK's active ragdoll
-			// so visual mesh, rigid weapons/bows/quivers, hitboxes, and VR hands stay 100% locked together.
-			// If PLANCK temporarily strips the ragdoll (e.g. Skyrim called Actor::SetPosition or PLANCK warped them)
-			// or stops driving while upright, release cleanly instead of falling back to visual-only Show().
+			// Never fall back to a skinned copy if a rig disappears or is replaced.
+			if (a.vrPlanckLost || (REL::Module::IsVR() && a.sky.linked && !a.sky.StillLinked())) {
+				ReleaseActive(a, "lost Havok ragdoll or PLANCK drive");
+				return;
+			}
 			if (a.vrExpectPlanck && !a.knockQueued && !a.ragdolled && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState()) {
-				if (a.vrPlanckLost) {
-					ReleaseActive(a, "PLANCK active ragdoll left Havok world");
-					return;
-				}
 				if (!a.vrPlanckDriven && a.age > 0.20f) {
 					ReleaseActive(a, "PLANCK active ragdoll did not engage");
 					return;
@@ -790,8 +785,8 @@ namespace delirium
 					}
 				}
 				if (landed) {
-					logger::info("{:08X}: landed after {:.2f} s (head {:.2f} m above ground)", a_actor->GetFormID(), a.age - a.flyAt,
-						hitGround ? hp[2] - floorZ : hp[2]);
+					logger::info("{:08X}: landed after {:.2f} s ({})", a_actor->GetFormID(), a.age - a.flyAt,
+						hitGround ? fmt::format("head {:.2f} m above ground", hp[2] - floorZ) : "no ground ray hit under head");
 					if (a.airDeath) {
 						a.airDeath = false;
 						a.flying = 0;
@@ -816,7 +811,7 @@ namespace delirium
 			a.offBalance = a.wasBalancing && !balancing ? a.offBalance + dt : 0.0f;
 			// on her feet still (the flag can come on the moment a hard hit lands): only once her head is going down
 			// relative to local ground (GroundZ), so NPCs pushed uphill/up stairs still fall cleanly into ragdoll.
-			// Also detect stepping/collapsing past a cliff or ledge edge into Delirium LEAD highFall (not mid-air KnockExplosion).
+			// Detect when support disappears under a stumbling actor.
 			float hd[3]{}, hdq[4]{}, pp[3]{}, fl[3]{}, fr[3]{}, cp[3]{}, cv[3]{};
 			dl.nm_agent_get_part_transform(a.agent, kHead, hd, hdq);
 			dl.nm_agent_get_part_transform(a.agent, 0, pp, hdq);
@@ -837,8 +832,9 @@ namespace delirium
 					float       fd = 0.0f, fn[3]{};
 					const bool  hasFloorUnder = dl.nm_world_raycast(a.world, fProbe, down, 1.6f, &fd, fn) > 0;
 					const float dropUnder = hasFloorUnder ? (fd - 0.20f) : 2.5f;
-					// Truly past a cliff/ledge edge (giving teeter room to catch on the lip, and never firing on 0.3 m stairs)
-					overLedge = (dropUnder > 0.85f) && (cv[2] < -0.9f || (fallen && dropUnder > 1.0f));
+					// A missed ray alone can mean missing collision geometry. In VR wait for
+					// actual descent before switching to the airborne handoff.
+					overLedge = dropUnder > 0.85f && (cv[2] < -0.9f || (!REL::Module::IsVR() && fallen && dropUnder > 1.0f));
 				}
 			}
 			if (a.pinned) {
@@ -872,13 +868,12 @@ namespace delirium
 				}
 			}
 			if (!a.knockQueued && !a.death && a.flying == 0 && overLedge) {
-				// Stepped/stumbled past a cliff or ledge edge: transition into Delirium LEAD highFall
-				// (keeping a.knockQueued = false until LedgeLanded at the bottom, matching original VR & SE v3.1).
 				logger::info("{:08X}: stumbled past a ledge after {:.2f} s (vz {:.1f} m/s): entering highFall", a_actor->GetFormID(), a.age, cv[2]);
 				a.vrExpectPlanck = false;
 				a.vrPlanckDriven = false;
-				a.vrPlanckLost = false;
-				StopEnv(a, true);
+				if (!REL::Module::IsVR()) {
+					StopEnv(a, true);
+				}
 				dl.nm_msg_begin(a.agent, "stopAllBehaviours");
 				dl.nm_msg_send(a.agent, a.world);
 				dl.nm_msg_begin(a.agent, "highFall");
@@ -892,47 +887,19 @@ namespace delirium
 				a.braceCheckAt = a.age;
 				a.writheFor = std::max(a.writheFor, writheTime_ + 0.5f * writheAdd_);
 				Reacting(a);
+				if (REL::Module::IsVR()) {
+					QueueKnock(a, a_actor, { cv[0], cv[1], 0.0f });
+				}
 			}
 			if (!a.knockQueued && !a.airDeath && (a.flying > 0 ? landed : ((fallen || a.offBalance > 0.25f) && headLow))) {
 				const bool wasFlying = a.flying > 0;
 				logger::info("{:08X}: down after {:.2f} s: {}", a_actor->GetFormID(), a.age,
 					wasFlying ? "landed" : fallen ? "Delirium says she fell" : "balance lost for 0.25 s");
-				// balance lost (or landed from a fall): hand the actor to Skyrim's own ragdoll state now, while our pose is
-				// still close to the animation Skyrim builds its ragdoll from (no push of its own); DriveRagdoll keeps
-				// feeding PLANCK until IsInRagdollState() turns on, then DriveToTargets + handoff carry into TorqueMode.
-				a.knockQueued = true;
+				QueueKnock(a, a_actor, { hd[0] - pp[0], hd[1] - pp[1], 0.0f });
 				a.flying = 0;
-				a.vrExpectPlanck = false;
-				if (wasFlying || a.ragdolled || a_actor->IsInRagdollState()) {
-					a.vrPlanckDriven = false;
-				}
-				FreeCombat(a);  // her flag off before Skyrim's knock reads it
-				StopEnv(a, true);
 				if (a.writheFor > 0.0f && !a.death) {
 					a.writheAt = a.age + (wasFlying ? 0.3f : 0.7f);
 				}
-				// the way she is falling (Delirium's head over its pelvis, flat): the knock's source goes behind her
-				const RE::NiPoint3 lean(hd[0] - pp[0], hd[1] - pp[1], 0.0f);
-				g_tasks->AddTask([h = a.actor, lean]() {
-					// this runs a frame later: her 3D can be unloaded by then (Skyrim's knock reads it without a check),
-					// and we may have let her go already
-					if (auto act = h.get(); act && act->Get3D(false) && !act->IsDisabled() && Engine::Get().KeepsDown(act.get())) {
-						if (auto* proc = act->GetActorRuntimeData().currentProcess) {
-							// skeletons' race says "no knockdowns": Skyrim staggers them instead, never ragdolls them, and
-							// there is no get-up to hand back to (she snapped up). Off for our knock only, back at once.
-							auto*      race = act->GetRace();
-							const bool lift = race && race->data.flags.any(RE::RACE_DATA::Flag::kNoKnockdowns) && Engine::Get().Creature(act.get());
-							if (lift) {
-								race->data.flags.reset(RE::RACE_DATA::Flag::kNoKnockdowns);
-							}
-							proc->KnockExplosion(act.get(), KnockSource(act.get(), lean), 0.0f);
-							if (lift) {
-								race->data.flags.set(RE::RACE_DATA::Flag::kNoKnockdowns);
-							}
-							logger::info("{:08X}: into Skyrim's ragdoll state{}", act->GetFormID(), lift ? " (her race's no-knockdowns lifted for it)" : "");
-						}
-					}
-				});
 			} else if (!a.knockQueued) {
 				FollowActor(a, a_actor);
 				if (a.hybridHoldCombat || !balancing || fallen) {
@@ -1026,12 +993,13 @@ namespace delirium
 			// the frame Skyrim switches to its ragdoll has no pose copy at all (and we only learn that a frame later):
 			// while knocked, put our pose on the bones here too, so a frame without a copy still draws ours. Held still
 			// too: with only Skyrim's one copy a frame, its own pose (0.1-0.2 m off ours) showed through as a twitch
-			if (a.knockQueued && !TorqueMode(a) && !(a.vrPlanckDriven && !a.ragdolled && !a_actor->IsInRagdollState()) && !vrmods::HiggsHolds(a_actor)) {
+			const bool native = NativePose(a, a_actor);
+			if (!native && a.knockQueued && !TorqueMode(a) && !vrmods::HiggsHolds(a_actor)) {
 				if (a.copies == 0) {
 					logger::info("  age {:.3f}: the last frame had no pose copy", a.age);
 				}
 				AfterPose(a_actor, false);
-			} else if (!a.knockQueued && !a.vrPlanckDriven && !a.vrExpectPlanck && !vrmods::HiggsHolds(a_actor) && a.copies == 0) {
+			} else if (!native && !a.knockQueued && !vrmods::HiggsHolds(a_actor) && a.copies == 0) {
 				// upright, Skyrim skipped its pose copy this frame (its animation update ran without one): the bones
 				// would hold last frame's pose and the body stutters, so ours go on here
 				++a.filled;
@@ -1041,9 +1009,10 @@ namespace delirium
 			}
 			a.copies = 0;
 			// knocked down in Delirium but Skyrim's ragdoll never came, or is over (a save loaded, a get-up we missed): let go
-			a.noRagdoll = a.knockQueued && !a_actor->IsInRagdollState() ? a.noRagdoll + dt : 0.0f;
-			if (a.noRagdoll > 3.0f) {
-				ReleaseActive(a, "not in Skyrim's ragdoll state for 3 s");
+			const bool missing = !a_actor->IsInRagdollState() || (REL::Module::IsVR() && !a.sky.linked);
+			a.noRagdoll = a.knockQueued && missing ? a.noRagdoll + dt : 0.0f;
+			if (a.noRagdoll > (REL::Module::IsVR() ? 0.75f : 3.0f)) {
+				ReleaseActive(a, "Skyrim ragdoll unavailable");
 				return;
 			}
 			if (a.ragdolled && a.age >= a.reknockGrace) {
@@ -1136,7 +1105,7 @@ namespace delirium
 		const bool higgsHeld = vrmods::HiggsHolds(a_actor);
 		{
 			++a.poses;
-			if (higgsHeld || a.grasp.active) {
+			if (higgsHeld) {
 				Unshow(a);
 				return;
 			}
@@ -1146,18 +1115,23 @@ namespace delirium
 				Unshow(a);
 				return;
 			}
-			if (TorqueMode(a)) {
-				// Skyrim's ragdoll is the body: Skyrim poses the bones from it. Never call RefreshBones(a) here:
-				// ShownPose is off, so writing live node->world on a worker thread (especially against SmoothRoot's
-				// lagged top node) corrupts live bone matrices mid-render (detaching hair/boots and stretching robes).
+			// Post-physics calibration reads the live skeleton. In VR do this BEFORE
+			// any RefreshBones, root correction, WriteBones or mesh redirection.
+			auto calibrate = [&]() {
+				if (a_postPhysics && !a.ragdolled && !a.vrPlanckLost && a_actor->IsInRagdollState() && a.sky.InWorld()) {
+					Calibrate(a, a_actor);
+					if (a.sky.linked) {
+						a.ragdolled = true;
+						a.ragdollAge = a.age;
+						if (a.takeover) {
+							InheritVelocity(a);
+						}
+					}
+				}
+			};
+			if (NativePose(a, a_actor) || TorqueMode(a)) {
 				Unshow(a);
-				return;
-			}
-			// Upright NPC driven through PLANCK's active ragdoll (including the 1-frame knockQueued gap until
-			// IsInRagdollState() turns on): PLANCK's postPhysics pose copy writes the simulated Havok ragdoll pose
-			// straight into the skeleton. Keep ShownPose off so visual mesh, hitboxes, weapons, and hair stay locked.
-			if ((a.vrPlanckDriven || a.vrExpectPlanck) && !a.ragdolled && !a.pinned && !a.death && a.flying == 0 && !a_actor->IsInRagdollState()) {
-				Unshow(a);
+				calibrate();
 				return;
 			}
 			struct WritingGuard
@@ -1176,17 +1150,7 @@ namespace delirium
 			} writingGuard(a.shown.writing);
 			// Skyrim's animated pose in world space (the bone locals are fresh from the graph), then Delirium's bones over it
 			RefreshBones(a);
-			if (a_postPhysics && !a.ragdolled && a.sky.driver && a_actor->IsInRagdollState()) {
-				// the bones were just posed from Skyrim's ragdoll bodies: where each body sits on its bone
-				Calibrate(a, a_actor);
-				if (a.sky.linked) {
-					a.ragdolled = true;
-					a.ragdollAge = a.age;
-				}
-				if (a.takeover) {
-					InheritVelocity(a);
-				}
-			}
+			calibrate();
 			if (bodies_ && !a.ragdolled && !a.sky.linked && !a_actor->IsInRagdollState() && !vrmods::Planck() && a.sky.InWorld()) {
 				// non-PLANCK fallback: on her feet with her bodies in Skyrim's world ([Bodies]): they follow Delirium's pose
 				LinkBodies(a, a_actor);
@@ -1255,7 +1219,7 @@ namespace delirium
 			a.limbBlend = 1.0f;
 			KeepPrevious(a_actor->Get3D(false), a.drawnWorld, a.drawnNext, a.nodeStack);
 			writingGuard.Done();
-			if (show_) {
+			if (show_ && !REL::Module::IsVR()) {
 				Show(a, a_actor->Get3D(false));  // her meshes draw this finished pose (body/show.cpp)
 			} else {
 				Unshow(a);

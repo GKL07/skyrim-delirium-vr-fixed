@@ -472,10 +472,29 @@ namespace delirium
 		React(a_target, b);
 	}
 
+	namespace
+	{
+		bool Horse(RE::Actor* actor)
+		{
+			// Includes ridden summons and mounts from other mods. Some races lack the keyword.
+			if (actor->IsAMount()) {
+				return true;
+			}
+			auto* race = actor->GetRace();
+			if (!race || race->HasKeywordString("ActorTypeNPC")) {
+				return false;
+			}
+			const char* id = race->GetFormEditorID();
+			std::string name = id ? id : "";
+			std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return race->HasKeywordString("ActorTypeHorse") || name.find("horse") != std::string::npos || name.find("arvak") != std::string::npos;
+		}
+	}
+
 	bool Engine::OnBump(RE::Actor* a_target, RE::Actor* a_bumper)
 	{
 		// on her feet only (Skyrim doesn't bump a ragdoll; a falmer's balance can't take a step): else Skyrim's stumble
-		if (!ready_ || !bumps_ || !Eligible(a_target, "bump", true) || a_target->IsInRagdollState() ||
+		if (!ready_ || !g_tasks || !bumps_ || !Eligible(a_target, "bump", true) || a_target->IsInRagdollState() ||
 			a_target->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal || Hunched(a_target)) {
 			return false;
 		}
@@ -493,48 +512,66 @@ namespace delirium
 				return true;
 			}
 		}
-		g_tasks->AddTask([h = a_target->GetHandle(), s = a_bumper ? a_bumper->GetHandle() : RE::ActorHandle{}]() {
+		// Capture contact now. By the time the main-thread task runs a horse may have
+		// passed through the target or stopped, reversing the apparent contact normal.
+		RE::NiPoint3 normal{}, run{}, target{};
+		// Skyrim can report the rider instead of the mount. Use the mount's controller
+		// in both cases and keep only a handle through the queued task.
+		RE::NiPointer<RE::Actor> mount;
+		if (a_bumper && a_bumper->IsOnMount() && a_bumper->GetMount(mount) && mount) {
+			a_bumper = mount.get();
+		}
+		const bool sourced = a_bumper && a_bumper != a_target;
+		if (sourced) {
+			normal = a_target->GetPosition() - a_bumper->GetPosition();
+			normal.z = 0.0f;
+			a_bumper->GetLinearVelocity(run);
+			a_target->GetLinearVelocity(target);
+			run.z = target.z = 0.0f;
+		}
+		if (normal.Length() < 1.0f) {
+			const float heading = a_target->data.angle.z;
+			const auto relative = run - target;
+			normal = relative.Length() > 1.0f ? relative : RE::NiPoint3(-std::sin(heading), -std::cos(heading), 0.0f);
+		}
+		normal.Unitize();
+		const auto contact = sourced ?
+			impact::RunInto(normal.x, normal.y, run.x * kUnit, run.y * kUnit, target.x * kUnit, target.y * kUnit, Horse(a_bumper), bumpPush_) :
+			impact::Contact{ { normal.x, normal.y, 0.5f } };
+		g_tasks->AddTask([h = a_target->GetHandle(), s = sourced ? a_bumper->GetHandle() : RE::ActorHandle{}, contact]() {
 			if (auto t = h.get()) {
 				auto by = s.get();
-				Engine::Get().Bump(t.get(), by.get());
+				Engine::Get().Bump(t.get(), by.get(), contact);
 			}
 		});
 		return true;
 	}
 
-	void Engine::Bump(RE::Actor* a_target, RE::Actor* a_bumper)
+	void Engine::Bump(RE::Actor* a_target, RE::Actor* a_bumper, const impact::Contact& c)
 	{
-		// The same sprint can brush a shoulder, catch up from behind, or meet
-		// another runner head-on. Use relative closing speed in the ground plane.
-		RE::NiPoint3 normal{}, run{}, target{};
-		if (a_bumper && a_bumper != a_target) {
-			normal = a_target->GetPosition() - a_bumper->GetPosition();
-			normal.z = 0.0f;
-			a_bumper->GetLinearVelocity(run);
-			a_target->GetLinearVelocity(target);
-			run -= target;
-			run.z = 0.0f;
-		}
-		if (normal.Length() < 1.0f) {
-			const float heading = a_target->data.angle.z;
-			normal = run.Length() > 1.0f ? run : RE::NiPoint3(-std::sin(heading), -std::cos(heading), 0.0f);
-		}
-		normal.Unitize();
-		// Some bump notifications have no source. Retain a modest fallback.
-		const auto contact = a_bumper && a_bumper != a_target ?
-			impact::RunIn(normal.x, normal.y, run.x * kUnit, run.y * kUnit) :
-			impact::Bump{ normal.x, normal.y, 0.5f };
-		if (!(contact.scale > 0.0f)) {
+		if (!(c.bump.scale > 0.0f) || !bumps_ || !Eligible(a_target, "bump", true) || a_target->IsInRagdollState() ||
+			a_target->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal || vrmods::HiggsHolds(a_target)) {
 			return;
 		}
+		const bool charge = c.along > 0.0f && !a_target->IsChild() && !a_target->IsInKillMove() && !a_target->IsGhost() &&
+			!a_target->AsActorState()->IsSwimming() && a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kParalysis) <= 0.0f;
 		Blow b;
-		b.what = "bump";
-		b.type = kBlowBump;
-		b.interrupt = false;
-		b.by = a_bumper && a_bumper != a_target ? RE::ActorPtr(a_bumper) : RE::ActorPtr{};
-		b.dir = { contact.x, contact.y, 0.0f };
-		b.push = bumpPush_ * contact.scale;
-		b.note = fmt::format("{:08X} relative speed {:.2f} m/s, transfer x{:.2f}", a_bumper ? a_bumper->GetFormID() : 0, run.Length() * kUnit, contact.scale);
+		b.what = charge ? "horse charge" : "bump";
+		b.type = charge ? kBlowHorse : kBlowBump;
+		b.interrupt = charge;
+		b.by = a_bumper ? RE::ActorPtr(a_bumper) : RE::ActorPtr{};
+		b.dir = { c.bump.x, c.bump.y, 0.0f };
+		b.note = fmt::format("{:08X} relative speed {:.2f} m/s, transfer x{:.2f}", a_bumper ? a_bumper->GetFormID() : 0, c.relative, c.bump.scale);
+		if (c.mountSpeed > 0.0f) {
+			b.note += fmt::format(", mount {:.2f} m/s, closing {:.2f} m/s", c.mountSpeed, c.closing);
+		}
+		if (charge) {
+			b.fly = { c.bump.x * c.along, c.bump.y * c.along, c.up };
+			b.chestOffset = c.offset;
+			b.oomph = c.along / 6.2f;
+		} else {
+			b.push = bumpPush_ * c.bump.scale;
+		}
 		React(a_target, b);
 	}
 }

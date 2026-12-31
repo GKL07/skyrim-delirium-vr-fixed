@@ -23,9 +23,6 @@ namespace delirium
 				act.reset();
 			}
 		}
-		if (act && act->grasp.active) {
-			return;  // PLANCK owns contact while the limited grip controller is active
-		}
 		if (act && (act->knockQueued || act->death)) {
 			DownHit(*act, a_target, a_blow);
 			return;
@@ -103,7 +100,8 @@ namespace delirium
 					return;
 				}
 			}
-			act = Activate(a_target, al, l);
+			const bool launch = a_blow.fly.x != 0.0f || a_blow.fly.y != 0.0f || a_blow.fly.z != 0.0f;
+			act = Activate(a_target, al, l, false, false, launch);
 			if (!act) {
 				return;
 			}
@@ -553,15 +551,20 @@ namespace delirium
 			// Already flying in Skyrim's Havok ragdoll (e.g. follow-up Lightning Storm blast): push Skyrim's bodies too
 			a.kicks.push_back({ -1, { b.fly.x * 0.5f, b.fly.y * 0.5f, b.fly.z * 0.5f }, {} });
 		}
-		// the head goes first, the legs swing under: a tumble (a little sideways, random)
-		float hp[3]{}, hq[4]{};
-		dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
-		const float t = b.inherited ? 0.0f : tumble_ * rule.Value("tumble", 1.0f) * along * Rand(0.8f, 1.2f);
-		const float side = Rand(-0.35f, 0.35f);
-		const float fx = along > 1e-3f ? b.fly.x / along : 0.0f, fy = along > 1e-3f ? b.fly.y / along : 0.0f;
-		const float imp[3]{ t * (fx - side * fy), t * (fy + side * fx), 0.0f };
-		if (t > 0.0f) {
-			dl.nm_agent_apply_push(a.agent, hp, imp);
+		float t = 0.0f;
+		if (!b.inherited && b.type == kBlowHorse) {
+			t = impact::HorseTumble(dl, a.agent, kChest, b.fly.x, b.fly.y, b.chestOffset, rule.Value("tumble", 1.0f));
+		} else if (!b.inherited) {
+			// Other throws keep their head-first tumble.
+			float hp[3]{}, hq[4]{};
+			dl.nm_agent_get_part_transform(a.agent, kHead, hp, hq);
+			t = tumble_ * rule.Value("tumble", 1.0f) * along * Rand(0.8f, 1.2f);
+			const float side = Rand(-0.35f, 0.35f);
+			const float fx = along > 1e-3f ? b.fly.x / along : 0.0f, fy = along > 1e-3f ? b.fly.y / along : 0.0f;
+			const float imp[3]{ t * (fx - side * fy), t * (fy + side * fx), 0.0f };
+			if (t > 0.0f) {
+				dl.nm_agent_apply_push(a.agent, hp, imp);
+			}
 		}
 		a.flying = 1;
 		a.flyAt = a.age;
@@ -577,32 +580,8 @@ namespace delirium
 		a.lastPushAt = a.age;  // the hit and blast that come with it add nothing more
 		a.lastPush = 1e6f;
 		Reacting(a);
-		// On VR with PLANCK, hand blasted NPCs directly into Skyrim's Havok ragdoll (force 0) so rigid weapons drop
-		// or travel with the real ragdoll instead of staying behind on the ground while ShownPose flies through the air.
-		// The 0.15 s LeadIn transfers Delirium's exact launch velocity + tumble into Havok, then TorqueMode takes over.
-		if (!a.knockQueued && !a.death && vrmods::Planck() && g_tasks) {
-			a.knockQueued = true;
-			a.vrExpectPlanck = false;
-			a.vrPlanckDriven = false;
-			FreeCombat(a);
-			StopEnv(a, true);
-			const RE::NiPoint3 lean(-b.fly.x, -b.fly.y, 0.0f);
-			g_tasks->AddTask([h = a.actor, lean]() {
-				if (auto act = h.get(); act && act->Get3D(false) && !act->IsDisabled() && !act->IsInRagdollState() && Engine::Get().KeepsDown(act.get())) {
-					if (auto* proc = act->GetActorRuntimeData().currentProcess) {
-						auto*      race = act->GetRace();
-						const bool lift = race && race->data.flags.any(RE::RACE_DATA::Flag::kNoKnockdowns) && Engine::Get().Creature(act.get());
-						if (lift) {
-							race->data.flags.reset(RE::RACE_DATA::Flag::kNoKnockdowns);
-						}
-						proc->KnockExplosion(act.get(), KnockSource(act.get(), lean), 0.0f);
-						if (lift) {
-							race->data.flags.set(RE::RACE_DATA::Flag::kNoKnockdowns);
-						}
-						logger::info("{:08X}: blast -> into Skyrim's ragdoll state", act->GetFormID());
-					}
-				}
-			});
+		if (REL::Module::IsVR()) {
+			QueueKnock(a, a_actor, { b.fly.x, b.fly.y, 0.0f });
 		}
 		static constexpr const char* kModes[]{ "arms windmilling, legs pedalling", "rolled up, legs pedalling", "high fall", "curled up" };
 		logger::info("{:08X}: {}: [{}: {}] thrown {:.1f} m/s along, {:.1f} up, {}{}, tumble {:.0f} N s; writhes {:.1f} s once down ({})", a_actor->GetFormID(),

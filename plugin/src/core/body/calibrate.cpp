@@ -260,7 +260,7 @@ namespace delirium
 				logger::info("{:08X}: bodies without a part ride on a neighbour:{}", a_actor->GetFormID(), fl);
 			}
 		}
-		a.sky.linked = true;
+		a.sky.linked = !a.sky.bodies.empty();
 		logger::info("{:08X}: Skyrim ragdoll has {} bodies, {} on bones:{}", a_actor->GetFormID(),
 			a.sky.driver->ragdoll->rigidBodies.size(), a.sky.bodies.size(), list);
 	}
@@ -269,6 +269,11 @@ namespace delirium
 	{
 		// Skyrim's ragdoll is the body from here (its own mass, gravity, collision); DriveRagdoll only moves it
 		LinkBodies(a, a_actor);
+		if (!a.sky.linked || (REL::Module::IsVR() && !a.sky.StillLinked())) {
+			a.sky.linked = false;
+			a.vrPlanckLost = true;
+			return;
+		}
 		// trace: the joints' own friction and motors (they may eat the behaviours' small steady push)
 		{
 			std::string js;

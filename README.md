@@ -29,16 +29,17 @@ nothing to do with this port.
 
 ## Works with
 
-- **HIGGS** supplies the physical grip. A-EH Beta 3 lets PLANCK and your other mods decide when a tug causes a
-  knockdown. Eligible NPCs reach for the held area and try to plant their feet. See [the grip notes](PORT-NOTES.md#what-to-try-in-vr).
+- **HIGGS** controls the grip. PLANCK and your other grab mods decide when a tug drops an NPC.
 - **PLANCK** (tested 0.8.2): PLANCK melee hits reach Delirium, PLANCK's hand shove plays as a Delirium stagger.
 - Community Shaders.
 
-## A-EH Beta 3 settings
+## A-EH Beta 4
 
-Keep `bTakeOver=1` and `bGripReactions=1` in `[Ragdoll]` for held reactions with HIGGS and PLANCK.
-`bGripReactions=0` leaves the entire hold to your existing mods. Beta 2's `bGrabToLift` is ignored.
-The Beta 3 grip changes have standalone SDK checks and still need testing in Skyrim VR.
+- A sprinting mount can knock an NPC forward or turn them to one side. Slower contacts and brushes use the usual stumble. Keep `[Bump] bReplace=1` for this feature. Skyrim must report a big bump.
+- VR now keeps skinned gear and rigid equipment on the same skeleton during falls. Delirium hands off to Skyrim's ragdoll as the fall starts. Distant upright reactions can be skipped when PLANCK has no active bodies.
+- Held reactions are paused. Old `bGripReactions` and `bGrabToLift` overrides have no effect. Keep `[Ragdoll] bTakeOver=1` for reactions to a throw after release.
+
+Install the whole archive as a separate mod and disable older Delirium packages. These changes have standalone SDK checks and still need a headset test. See [what to try in VR](PORT-NOTES.md#what-to-try-in-vr).
 
 ## Original port testing
 

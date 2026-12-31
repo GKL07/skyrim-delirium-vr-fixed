@@ -1,8 +1,14 @@
 // Skyrim's ragdoll bodies carried onto a pose (body/skyrim_body.h).
 #include "shared.h"
+#include "pose_policy.h"
 
 namespace delirium
 {
+	bool SkyrimBody::StillLinked() const
+	{
+		return driver && driver->ragdoll && pose::StillLinked(bodies, driver->ragdoll->rigidBodies);
+	}
+
 	bool SkyrimBody::InWorld() const
 	{
 		if (!driver || !driver->ragdoll) {

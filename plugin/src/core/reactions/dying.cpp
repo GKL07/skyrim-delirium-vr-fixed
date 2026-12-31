@@ -279,7 +279,7 @@ namespace delirium
 			if (act) {
 				// down, thrown, dying or dismembered already: she dies as it plays (update.cpp), without pinning upright
 				act->severed |= ScanSevered(*act, a_actor);
-				pin = !(act->grasp.active || act->knockQueued || act->death || act->flying > 0 || act->takeover || act->pinned || act->severed != 0);
+				pin = !(act->knockQueued || act->death || act->flying > 0 || act->takeover || act->pinned || act->severed != 0);
 			} else {
 				// people on their feet only: one already in a ragdoll, killmove or decapitated dies at once
 				if (!Eligible(a_actor, "killing blow", false)) {

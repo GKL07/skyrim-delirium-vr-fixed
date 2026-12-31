@@ -27,6 +27,63 @@ namespace delirium::impact
 			std::min(speed / 4.0f, 1.5f) };
 	}
 
+	// Ground-plane velocities in m/s, sampled at the bump before Skyrim changes either
+	// controller. A fast pedestrian hitting a stationary horse is not a charge.
+	struct Contact
+	{
+		Bump bump{};
+		float relative{}, closing{}, mountSpeed{};
+		float along{}, up{}, offset{};  // whole-body speed change and signed chest contact offset (m)
+	};
+
+	inline Contact RunInto(float nx, float ny, float sx, float sy, float tx, float ty, bool mount, float push)
+	{
+		const float vx = sx - tx, vy = sy - ty;
+		Contact c;
+		c.relative = std::hypot(vx, vy);
+		c.closing = nx * vx + ny * vy;
+		if (!std::isfinite(c.relative) || !std::isfinite(c.closing)) {
+			return {};
+		}
+		c.bump = RunIn(nx, ny, vx, vy);
+		if (!mount || !(push > 0.0f)) {
+			return c;
+		}
+		c.mountSpeed = std::hypot(sx, sy);
+		const float into = nx * sx + ny * sy;
+		if (c.mountSpeed < 6.0f || into < 2.5f || c.closing < 3.5f) {
+			// A solid slower contact costs a bigger recovery step. A brush stays light.
+			if (into > 1.5f && c.closing > 2.0f) {
+				c.bump.scale *= 1.35f;
+			}
+			return c;
+		}
+		// The horse carries the torso through contact. A glancing blow turns the
+		// shoulder nearest the horse. Limit lift and speed even for modded mounts.
+		const float strength = std::clamp(push / 50.0f, 0.0f, 1.5f);
+		c.along = std::min(6.2f, 0.62f * c.closing * strength);
+		c.up = std::min(1.15f, c.along * 0.18f);
+		c.offset = 0.15f * std::clamp((nx * sy - ny * sx) / c.mountSpeed, -1.0f, 1.0f);
+		return c;
+	}
+
+	// Apply the turning impulse to the chest even when a hand is in front of it.
+	// The force point shifts toward the passing shoulder on an oblique hit.
+	template <class Api, class Agent>
+	float HorseTumble(const Api& api, Agent* agent, int chest, float dx, float dy, float offset, float scale)
+	{
+		const float speed = std::hypot(dx, dy);
+		float at[3]{};
+		if (!(speed > 0.0f) || !(scale > 0.0f) || api.nm_agent_get_part_transform(agent, chest, at, nullptr) < 0) {
+			return 0.0f;
+		}
+		const float t = std::min(25.0f, 4.0f * speed * scale);
+		at[0] -= offset * dy / speed;
+		at[1] += offset * dx / speed;
+		const float j[]{ t * dx / speed, t * dy / speed, 0.0f };
+		return api.nm_agent_apply_impulse(agent, chest, at, j) < 0 ? 0.0f : t;
+	}
+
 	struct Split
 	{
 		float local, head, pelvis, shared;

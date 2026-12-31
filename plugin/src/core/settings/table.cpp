@@ -70,8 +70,6 @@ namespace delirium
 			// [Ragdoll]
 			B("Ragdoll", "bTakeOver", takeOver_, true, Reactions, P, "Take over Skyrim's ragdolls",
 				"Delirium takes over every living NPC Skyrim ragdolls (Fus Ro Dah, pushes, explosions, other mods) until the NPC gets up"),
-			B("Ragdoll", "bGripReactions", gripReactions_, true, Reactions, P, "React while held",
-				"With HIGGS and PLANCK, free hands reach toward a grip and feet seek support. Your grab mods decide when an NPC ragdolls."),
 			F("Ragdoll", "fTorqueGain", gain_, 0.95, kAny, Advanced, P, "Muscle strength", "Delirium's muscles on Skyrim's ragdoll bodies (1 = Delirium's own)"),
 			F("Ragdoll", "fMuscleDamping", muscleDamp_, 1.40, Range(0.2, 4.0), Advanced, P, "Muscle damping",
 				"Scales Delirium's muscle damping across all behaviours (1 = GTA IV default, 1.3-1.5 = natural human weight)"),
@@ -187,8 +185,8 @@ namespace delirium
 
 			// [Bump]
 			B("Bump", "bReplace", bumps_, true, Reactions, P, "Bumps",
-				"Running into an NPC (sprinting, fast): Delirium plays their stumble (the stand.bump row) in place of Skyrim's. "
-				"They still step out of the way and say their line"),
+				"Sprinting into an NPC makes them stumble (stand.bump). "
+				"A fast closing hit from a mount can knock them down (fly.horse)."),
 			F("Bump", "fPush", bumpPush_, 50.0, Min(0.0), Strength, P, "Bump push", "Reference impulse in N s for a direct bump at 4 m/s, scaled by closing speed and angle"),
 			F("Bump", "fRepeatAfter", bumpRepeat_, 1.0, Min(0.0), Timing, P | D, "Bump again after",
 				"Skyrim bumps every frame you touch: one push per run-in, and a new one only after this many seconds without contact"),

@@ -5,7 +5,6 @@
 #pragma once
 
 #include "reactions/grip.h"
-#include "reactions/grasp.h"
 
 namespace delirium::vrmods
 {
@@ -14,9 +13,7 @@ namespace delirium::vrmods
 	[[nodiscard]] bool Higgs();
 	[[nodiscard]] bool Planck();
 
-	// Only contacts confirmed for this actor are eligible for held reactions.
-	[[nodiscard]] bool Tracked(RE::FormID a_id);
-	[[nodiscard]] grasp::Contacts Contacts(RE::FormID a_id);
+	// either HIGGS hand holds this actor (a grabbed body part counts): Delirium keeps its hands off her
 	[[nodiscard]] bool HiggsHolds(const RE::Actor* a_actor);
 	// instant event notifications from HIGGS AddGrabbedCallback / AddDroppedCallback (forwarded by host)
 	void OnHiggsGrab(bool a_isLeft, RE::TESObjectREFR* a_refr);

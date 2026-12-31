@@ -109,10 +109,9 @@ namespace delirium
 
 	bool Engine::TorqueMode(const Active& a) const
 	{
-		// F7 / Blast / mid-air death: Delirium leads the first 0.15 s (transferring full launch/fall velocity into
-		// Skyrim's 18 Havok bodies), then follows via TorqueMode so real Havok physics carries the arc and weapons
-		// with zero detached ShownPose or landing snaps. Only dead-on-feet (pinned) stays in Lead mode until down.
-		return a.ragdolled && !a.pinned && (a.takeover || a.severed != 0 || a.age - a.ragdollAge >= 0.15f);
+		// In VR follow immediately, transferring launch velocities once. A pinned
+		// death still drives physical targets until the collapse.
+		return a.ragdolled && !a.pinned && (REL::Module::IsVR() || a.takeover || a.severed != 0 || a.age - a.ragdollAge >= 0.15f);
 	}
 
 	// which of Skyrim's bodies each Delirium part's drive lands on: the body it gives its rotation to, else its position,
@@ -683,7 +682,7 @@ namespace delirium
 		}
 
 		// Before overwriting with Delirium's pose, feed Skyrim's genuine raw animation pose into SetZeroPose (once per anim frame)
-		if (!a.grasp.active && followAnimation_ && !a.knockQueued) {
+		if (followAnimation_ && !a.knockQueued) {
 			bool haveAll = true;
 			for (std::size_t i = 0; i < 21; ++i) {
 				if (a.vrRefIdx[i] < 0) {
@@ -715,8 +714,7 @@ namespace delirium
 		const float w = std::clamp(a.blend * a.limbBlend, 0.0f, 1.0f);
 
 		// 1. Match the ragdoll root (NPC COM) to Delirium's pelvis for normal upright reactions.
-		// During a grip PLANCK and HIGGS retain the root and all translations.
-		if (!a.grasp.active) {
+		{
 			float p[3]{}, q[4]{};
 			dl.nm_agent_get_part_transform(a.agent, 0, p, q);
 			if (!std::isfinite(p[0] + p[1] + p[2] + q[0] + q[1] + q[2] + q[3])) {
@@ -748,8 +746,7 @@ namespace delirium
 		}
 
 		auto selected = [&](std::size_t i) {
-			return rig_[i].write && a.vrRefIdx[i] >= 0 && a.vrRefIdx[i] < numPoses && !(a.severed & (1u << i)) &&
-			       (!a.grasp.active || (a.grasp.weight[i] > 0.0f && a.grasp.contacts.Free(static_cast<int>(i))));
+			return rig_[i].write && a.vrRefIdx[i] >= 0 && a.vrRefIdx[i] < numPoses && !(a.severed & (1u << i));
 		};
 		// 2. Write each Delirium part's rotation into its animation bone local transform
 		for (std::size_t i = 0; i < 21; ++i) {
@@ -772,15 +769,7 @@ namespace delirium
 				}
 			}
 			float p[3]{}, q[4]{};
-			if (a.grasp.active) {
-				const auto& target = a.grasp.pose[i];
-				q[0] = target.x;
-				q[1] = target.y;
-				q[2] = target.z;
-				q[3] = target.w;
-			} else {
-				dl.nm_agent_get_part_transform(a.agent, static_cast<std::int32_t>(i), p, q);
-			}
+			dl.nm_agent_get_part_transform(a.agent, static_cast<std::int32_t>(i), p, q);
 			if (!std::isfinite(q[0] + q[1] + q[2] + q[3])) {
 				continue;
 			}
@@ -788,8 +777,7 @@ namespace delirium
 			const RE::NiMatrix3 want = ToMat(Mul({ q[0], q[1], q[2], q[3] }, rig_[i].offset));
 			const RE::NiMatrix3 ours = pRot.Transpose() * want;
 			auto&               loc = local[static_cast<std::size_t>(idx)];
-			const float blend = a.grasp.active ? a.grasp.weight[i] : w;
-			loc.rotate = blend >= 1.0f ? ours : ToMat(Slerp(FromMat(loc.rotate), FromMat(ours), blend));
+			loc.rotate = w >= 1.0f ? ours : ToMat(Slerp(FromMat(loc.rotate), FromMat(ours), w));
 			world[static_cast<std::size_t>(idx)] = (par >= 0 && par < numPoses) ? (world[static_cast<std::size_t>(par)] * loc) : (wfmT * loc);
 		}
 
@@ -807,9 +795,7 @@ namespace delirium
 			}
 			a.vrInjected.emplace_back(k, t);
 		};
-		if (!a.grasp.active) {
-			commit(a.vrComIdx);
-		}
+		commit(a.vrComIdx);
 		for (std::size_t i = 0; i < 21; ++i) {
 			if (selected(i)) {
 				commit(a.vrRefIdx[i]);
@@ -837,18 +823,20 @@ namespace delirium
 		if (act->released) {
 			return;
 		}
-		if (act->grasp.active) {
-			if (!a_after) {
-				DriveGrip(*act, a_actor, a_driver, a_dt, a_output);
-			}
-			return;
-		}
 		if (vrmods::HiggsHolds(a_actor)) {
 			return;
 		}
 		{
 			auto& a = *act;
-			a.sky.driver = a_driver;
+			if (a.vrPlanckLost || !a_driver || a.dfDismembered.load(std::memory_order_acquire) ||
+				a.severed || a_actor->Get3D(false) != a.root.get()) {
+				return;
+			}
+			if (REL::Module::IsVR() && a.sky.linked && (a.sky.driver.get() != a_driver || !a.sky.StillLinked())) {
+				a.vrPlanckLost = true;
+				return;  // never reapply cached velocities to a replacement ragdoll
+			}
+			a.sky.driver.reset(a_driver);
 			if (!a_after) {
 				++a.physSteps;
 			}
@@ -989,8 +977,20 @@ namespace delirium
 		if ((want - cur).Length() < 0.01f) {
 			return;
 		}
-		g_tasks->AddTask([h = a.actor, want]() {
-			if (auto act = h.get(); act && !act->IsInRagdollState()) {
+		// A previous upright step can still be queued as a new grip or fall begins.
+		std::weak_ptr<Active> queued = FindActive(a_actor);
+		g_tasks->AddTask([h = a.actor, queued, want]() {
+			auto pending = queued.lock();
+			if (auto act = h.get(); act && pending && !act->IsDisabled() && !act->IsInRagdollState() &&
+				act->Get3D(false) == pending->root.get() && !vrmods::HiggsHolds(act.get()) &&
+				!vrmods::HiggsHeldRecently(act.get(), kAfterHiggs)) {
+				{
+					std::scoped_lock al(pending->mtx);
+					if (pending->released || pending->knockQueued || pending->ragdolled || pending->vrPlanckLost ||
+						(REL::Module::IsVR() && (pending->flying || pending->death))) {
+						return;
+					}
+				}
 				if (vrmods::Planck()) {
 					// PLANCK hooks virtual Actor::SetPosition (Character vtable 0xA9) and calls
 					// AddTemporaryIgnoredActor(act, 2.5..5.0 s), stripping the NPC's active ragdoll from Havok

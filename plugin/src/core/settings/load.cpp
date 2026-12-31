@@ -225,6 +225,7 @@ namespace delirium
 			{ "frost", "" },
 			{ "fly", "foetal:50, windmill:30, rollup:20" },
 			{ "fly.far", "foetal:45, highfall:35, windmill:10, rollup:10" },
+			{ "fly.horse", "highfall:70, windmill:30" },
 			{ "fly.fire", "foetal:75, windmill:25, thrash" },
 			{ "downhit", "react, push:0.6" },
 			{ "downhit.melee", "react, push:0.6, time:0.8" },
